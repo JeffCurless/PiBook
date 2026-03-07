@@ -1,0 +1,391 @@
+"""PiBook application — main state machine.
+
+States:
+  HOME → LIBRARY → READER
+  HOME → SETTINGS
+  READER → LIBRARY (back)
+  Any → SLEEP (power short)
+  SLEEP → prev state (power short)
+  Any → SHUTDOWN (power long)
+"""
+
+import logging
+import subprocess
+import threading
+import time
+from enum import Enum, auto
+from typing import Optional
+
+from display import inky_driver, renderer
+from storage import library_db, page_cache
+from formats import get_reader
+from formats.base import BookReader, BookMeta
+import config
+
+log = logging.getLogger(__name__)
+
+
+class State(Enum):
+    HOME = auto()
+    LIBRARY = auto()
+    READER = auto()
+    SETTINGS = auto()
+    SLEEP = auto()
+
+
+class App:
+    """Main PiBook application state machine."""
+
+    def __init__(self):
+        self._state = State.HOME
+        self._prev_state = State.HOME
+        self._lock = threading.Lock()
+
+        # Library state
+        self._books = []
+        self._lib_cursor = 0          # selected book index
+
+        # Reader state
+        self._current_book_id: Optional[int] = None
+        self._reader: Optional[BookReader] = None
+        self._meta: Optional[BookMeta] = None
+        self._page_index = 0
+        self._total_pages = 0
+
+        # Settings state
+        self._settings_cursor = 0
+        self._font_size: int = config.get("reader", "font_size", 20)
+        self._usb_mode = False
+
+        # Transfer
+        self._web_ip = ""
+
+        # Activity timer for auto-sleep
+        self._last_activity = time.monotonic()
+        self._sleep_timeout: int = config.get("power", "sleep_timeout", 300)
+
+    # ------------------------------------------------------------------ boot
+
+    def start(self) -> None:
+        """Initialize DB, scan library, and show the home screen."""
+        library_db.init()
+        library_db.scan_books()
+        self._refresh_display()
+
+    # ------------------------------------------------------------------ button callbacks (thread-safe)
+
+    def on_prev(self) -> None:
+        self._bump_activity()
+        with self._lock:
+            self._handle_prev()
+
+    def on_next(self) -> None:
+        self._bump_activity()
+        with self._lock:
+            self._handle_next()
+
+    def on_select(self) -> None:
+        self._bump_activity()
+        with self._lock:
+            self._handle_select()
+
+    def on_back(self) -> None:
+        self._bump_activity()
+        with self._lock:
+            self._handle_back()
+
+    def on_power_short(self) -> None:
+        with self._lock:
+            if self._state == State.SLEEP:
+                self._wake()
+            else:
+                self._sleep()
+
+    def on_power_long(self) -> None:
+        self._shutdown()
+
+    # ------------------------------------------------------------------ state handlers
+
+    def _handle_prev(self) -> None:
+        if self._state == State.LIBRARY:
+            if self._lib_cursor > 0:
+                self._lib_cursor -= 1
+                self._refresh_display()
+
+        elif self._state == State.READER:
+            if self._page_index > 0:
+                self._page_index -= 1
+                library_db.save_reading_state(self._current_book_id, self._page_index)
+                self._refresh_display()
+
+        elif self._state == State.SETTINGS:
+            if self._settings_cursor > 0:
+                self._settings_cursor -= 1
+                self._refresh_display()
+
+    def _handle_next(self) -> None:
+        if self._state == State.LIBRARY:
+            if self._lib_cursor < len(self._books) - 1:
+                self._lib_cursor += 1
+                self._refresh_display()
+
+        elif self._state == State.READER:
+            if self._page_index < self._total_pages - 1:
+                self._page_index += 1
+                library_db.save_reading_state(self._current_book_id, self._page_index)
+                self._refresh_display()
+
+        elif self._state == State.SETTINGS:
+            self._settings_cursor += 1
+            self._refresh_display()
+
+    def _handle_select(self) -> None:
+        if self._state == State.HOME:
+            self._goto_library()
+
+        elif self._state == State.LIBRARY:
+            if self._books:
+                self._open_book(self._books[self._lib_cursor]["id"])
+
+        elif self._state == State.READER:
+            self._show_reader_menu()
+
+        elif self._state == State.SETTINGS:
+            self._settings_action(self._settings_cursor)
+
+    def _handle_back(self) -> None:
+        if self._state == State.HOME:
+            self._goto_settings()
+        elif self._state == State.LIBRARY:
+            self._goto_home()
+        elif self._state == State.READER:
+            self._close_book()
+        elif self._state == State.SETTINGS:
+            self._goto_home()
+
+    # ------------------------------------------------------------------ transitions
+
+    def _goto_home(self) -> None:
+        self._state = State.HOME
+        self._refresh_display()
+
+    def _goto_library(self) -> None:
+        self._books = [dict(row) for row in library_db.list_books()]
+        self._lib_cursor = 0
+        self._state = State.LIBRARY
+        self._refresh_display()
+
+    def _goto_settings(self) -> None:
+        self._settings_cursor = 0
+        self._state = State.SETTINGS
+        self._refresh_display()
+
+    def _open_book(self, book_id: int) -> None:
+        row = library_db.get_book(book_id)
+        if not row:
+            return
+
+        # Close any currently open book
+        if self._reader:
+            self._reader.close()
+            self._reader = None
+
+        try:
+            self._reader = get_reader(row["path"])
+            self._meta = self._reader.load()
+        except Exception as e:
+            log.error("Failed to open book id=%d: %s", book_id, e)
+            return
+
+        self._current_book_id = book_id
+        self._total_pages = self._reader.page_count()
+        saved = library_db.get_reading_state(book_id)
+        self._page_index = saved["page_index"]
+        self._state = State.READER
+        self._refresh_display()
+
+    def _close_book(self) -> None:
+        if self._reader:
+            library_db.save_reading_state(self._current_book_id, self._page_index)
+            self._reader.close()
+            self._reader = None
+        self._goto_library()
+
+    def _sleep(self) -> None:
+        self._prev_state = self._state
+        self._state = State.SLEEP
+        log.info("Entering sleep")
+        # Show a minimal "sleeping" screen or just blank
+        img = renderer.render_home_screen()
+        inky_driver.show(img)
+
+    def _wake(self) -> None:
+        self._state = self._prev_state
+        log.info("Waking from sleep")
+        self._refresh_display()
+
+    def _shutdown(self) -> None:
+        log.info("Shutting down...")
+        if self._reader:
+            library_db.save_reading_state(self._current_book_id, self._page_index)
+            self._reader.close()
+        subprocess.run(["sudo", "shutdown", "-h", "now"])
+
+    def _show_reader_menu(self) -> None:
+        """Show an in-reader quick menu (font size adjust, TOC, position jump)."""
+        # For now, cycle font sizes
+        sizes = [16, 18, 20, 22, 24, 28]
+        try:
+            idx = sizes.index(self._font_size)
+        except ValueError:
+            idx = 2
+        self._font_size = sizes[(idx + 1) % len(sizes)]
+        page_cache.clear_all()
+        self._refresh_display()
+
+    def _settings_action(self, cursor: int) -> None:
+        settings = self._get_settings_items()
+        if cursor < len(settings):
+            action = settings[cursor].get("action")
+            if action:
+                action()
+
+    def _get_settings_items(self) -> list[dict]:
+        def toggle_usb():
+            from transfer import usb_gadget
+            self._usb_mode = not self._usb_mode
+            if self._usb_mode:
+                usb_gadget.enable()
+            else:
+                usb_gadget.disable()          # includes import_books() internally
+                library_db.scan_books()
+            self._refresh_display()
+
+        def rescan():
+            library_db.scan_books()
+            self._refresh_display()
+
+        return [
+            {"title": f"Font Size: {self._font_size}", "subtitle": "SELECT to cycle", "action": self._cycle_font},
+            {"title": f"USB Mode: {'ON' if self._usb_mode else 'OFF'}", "subtitle": "SELECT to toggle", "action": toggle_usb},
+            {"title": f"WiFi: {self._web_ip or 'Unknown'}", "subtitle": f"http://{self._web_ip}:{config.WEB_PORT}", "action": None},
+            {"title": "Rescan Library", "subtitle": "Find new books", "action": rescan},
+        ]
+
+    def _cycle_font(self) -> None:
+        sizes = [16, 18, 20, 22, 24, 28]
+        try:
+            idx = sizes.index(self._font_size)
+        except ValueError:
+            idx = 2
+        self._font_size = sizes[(idx + 1) % len(sizes)]
+        page_cache.clear_all()
+        self._refresh_display()
+
+    # ------------------------------------------------------------------ display
+
+    def _refresh_display(self) -> None:
+        """Render the current state and push to the display."""
+        try:
+            img = self._render_current_state()
+            if img:
+                inky_driver.show(img)
+        except Exception as e:
+            log.error("Display refresh error: %s", e)
+
+    def _render_current_state(self):
+        if self._state == State.HOME:
+            last = library_db.get_last_read_book()
+            title = last["title"] if last else ""
+            return renderer.render_home_screen(
+                recent_title=title,
+                web_ip=self._web_ip,
+                usb_mode=self._usb_mode,
+            )
+
+        elif self._state == State.LIBRARY:
+            items = [
+                {"title": b["title"], "subtitle": b["author"]}
+                for b in self._books
+            ]
+            if not items:
+                items = [{"title": "No books found", "subtitle": "Add books via WiFi or USB"}]
+            # Calculate visible window around cursor
+            visible = self._visible_items(items, self._lib_cursor)
+            return renderer.render_list_screen(
+                visible["items"],
+                visible["selected"],
+                "Library",
+            )
+
+        elif self._state == State.READER and self._reader:
+            cached = page_cache.get(
+                self._current_book_id, self._page_index, self._font_size
+            )
+            if cached:
+                return cached
+
+            page_content = self._reader.get_page(self._page_index)
+            book_title = self._meta.title if self._meta else ""
+
+            if self._reader.is_image_based:
+                img = renderer.render_image_page(
+                    page_content,
+                    self._page_index + 1,
+                    self._total_pages,
+                    book_title,
+                )
+            else:
+                img = renderer.render_text_page(
+                    page_content,
+                    self._page_index + 1,
+                    self._total_pages,
+                    book_title,
+                    font_size=self._font_size,
+                )
+
+            page_cache.put(self._current_book_id, self._page_index, self._font_size, img)
+            return img
+
+        elif self._state == State.SETTINGS:
+            items = self._get_settings_items()
+            visible = self._visible_items(items, self._settings_cursor)
+            return renderer.render_list_screen(
+                visible["items"],
+                visible["selected"],
+                "Settings",
+            )
+
+        return None
+
+    def _visible_items(self, items: list, cursor: int, page_size: int = 8) -> dict:
+        """Return a windowed slice of items around cursor for list screens."""
+        start = max(0, cursor - page_size + 1)
+        end = start + page_size
+        if end > len(items):
+            end = len(items)
+            start = max(0, end - page_size)
+        return {
+            "items": items[start:end],
+            "selected": cursor - start,
+        }
+
+    # ------------------------------------------------------------------ activity / auto-sleep
+
+    def _bump_activity(self) -> None:
+        self._last_activity = time.monotonic()
+
+    def run_sleep_watchdog(self) -> None:
+        """Call from a background thread to auto-sleep after inactivity."""
+        if self._sleep_timeout <= 0:
+            return
+        while True:
+            time.sleep(10)
+            if self._state not in (State.SLEEP,):
+                idle = time.monotonic() - self._last_activity
+                if idle >= self._sleep_timeout:
+                    with self._lock:
+                        self._sleep()
+
+    def set_web_ip(self, ip: str) -> None:
+        self._web_ip = ip

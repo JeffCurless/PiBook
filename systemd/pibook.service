@@ -1,0 +1,13 @@
+[Unit]
+Description=PiBook eReader
+After=network.target
+
+[Service]
+ExecStart=/home/pi/workspace/ePaper/.venv/bin/python /home/pi/workspace/ePaper/src/main.py
+WorkingDirectory=/home/pi/workspace/ePaper
+Restart=on-failure
+User=pi
+Environment=PYTHONPATH=/home/pi/workspace/ePaper/src
+
+[Install]
+WantedBy=multi-user.target

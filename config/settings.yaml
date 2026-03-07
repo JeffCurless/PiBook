@@ -1,0 +1,36 @@
+# PiBook Configuration
+
+display:
+  width: 800
+  height: 480
+  rotation: 0          # 0, 90, 180, 270
+
+reader:
+  font_size: 20        # Default font size in points
+  font_family: "serif" # "serif" or "sans"
+  line_spacing: 1.4    # Line height multiplier
+  margin_x: 30         # Left/right margin in pixels
+  margin_top: 25       # Top margin in pixels
+  margin_bottom: 40    # Bottom margin (space for progress bar)
+
+buttons:
+  prev: 5
+  next: 6
+  select: 16
+  back: 24
+  power: 26
+  debounce: 0.05       # Seconds
+  hold_time: 3.0       # Seconds for long-press (power off)
+
+storage:
+  books_dir: "~/Books"
+  cache_dir: "~/.pibook/cache"
+  db_path: "~/.pibook/library.db"
+
+transfer:
+  web_port: 8080
+  usb_image: "/data/pibook.img"
+  usb_image_size_gb: 4
+
+power:
+  sleep_timeout: 300   # Seconds of inactivity before sleep (0 = never)

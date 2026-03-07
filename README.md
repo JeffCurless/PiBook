@@ -1,0 +1,1037 @@
+# PiBook — Open Source ePaper eReader
+
+> A full-featured, open source eReader built on a Raspberry Pi Zero 2 W and a Pimoroni Inky Impression 7.3" ePaper display. Designed as a community alternative to proprietary devices like the Kindle — hackable, extensible, and free.
+
+---
+
+## Table of Contents
+
+1. [Project Goals](#1-project-goals)
+2. [Hardware Design](#2-hardware-design)
+   - 2.1 [Component Selection Rationale](#21-component-selection-rationale)
+   - 2.2 [Bill of Materials](#22-bill-of-materials)
+   - 2.3 [GPIO Pinout and Button Wiring](#23-gpio-pinout-and-button-wiring)
+   - 2.4 [Power System](#24-power-system)
+3. [Software Architecture](#3-software-architecture)
+   - 3.1 [System Overview](#31-system-overview)
+   - 3.2 [Module Map](#32-module-map)
+   - 3.3 [Threading Model](#33-threading-model)
+4. [Display System](#4-display-system)
+   - 4.1 [The ePaper Constraint](#41-the-epaper-constraint)
+   - 4.2 [Display Pipeline](#42-display-pipeline)
+   - 4.3 [Renderer Design](#43-renderer-design)
+   - 4.4 [Page Cache](#44-page-cache)
+5. [Ebook Format Support](#5-ebook-format-support)
+   - 5.1 [Format Reader Architecture](#51-format-reader-architecture)
+   - 5.2 [Supported Formats](#52-supported-formats)
+   - 5.3 [Text Pagination Algorithm](#53-text-pagination-algorithm)
+   - 5.4 [Image-Based Content](#54-image-based-content)
+6. [User Interface](#6-user-interface)
+   - 6.1 [State Machine](#61-state-machine)
+   - 6.2 [Screen Designs](#62-screen-designs)
+   - 6.3 [Button Behavior](#63-button-behavior)
+7. [Storage and Library Management](#7-storage-and-library-management)
+   - 7.1 [Database Schema](#71-database-schema)
+   - 7.2 [Library Scanning](#72-library-scanning)
+   - 7.3 [Reading Position Persistence](#73-reading-position-persistence)
+8. [File Transfer](#8-file-transfer)
+   - 8.1 [WiFi Web UI](#81-wifi-web-ui)
+   - 8.2 [USB Mass Storage](#82-usb-mass-storage)
+9. [Power Management](#9-power-management)
+10. [Configuration Reference](#10-configuration-reference)
+11. [Setup and Installation](#11-setup-and-installation)
+    - 11.1 [Prerequisites](#111-prerequisites)
+    - 11.2 [Installation Steps](#112-installation-steps)
+    - 11.3 [What setup.sh Does](#113-what-setupsh-does)
+12. [Development Without Hardware](#12-development-without-hardware)
+13. [Project Structure](#13-project-structure)
+14. [Dependencies](#14-dependencies)
+15. [Extending PiBook](#15-extending-pibook)
+16. [Known Limitations and Future Work](#16-known-limitations-and-future-work)
+17. [License](#17-license)
+
+---
+
+## 1. Project Goals
+
+PiBook exists to answer a simple question: why should a device that reads text files cost $100 and be controlled by a corporation's ecosystem? An ePaper display, a $15 computer, and open source software can do everything a Kindle does — and more.
+
+**Core design principles:**
+
+- **Open at every layer.** OS, firmware, application, and file formats are all open. No DRM, no accounts, no cloud dependency.
+- **Format agnosticism.** Support as many ebook and document formats as practically possible, without requiring the user to convert files first.
+- **Minimal hardware, maximal capability.** A 5-button interface is sufficient for a complete eReader experience; every button press should feel purposeful.
+- **Hackable by design.** Clean module boundaries, a readable state machine, and a YAML config file mean that a competent Python programmer can meaningfully extend this project in an afternoon.
+- **Hardware-independent development.** The entire application runs and is testable on any Linux or macOS machine without an ePaper display or GPIO hardware.
+
+---
+
+## 2. Hardware Design
+
+### 2.1 Component Selection Rationale
+
+**Why Raspberry Pi Zero 2 W and not the Pico?**
+
+The Raspberry Pi Pico is a microcontroller with 264 KB of RAM and a MicroPython runtime. While it can drive an ePaper display, it cannot:
+
+- Run a full Linux OS
+- Parse EPUB, PDF, or MOBI files (which require megabytes of RAM and complex libraries)
+- Run a WiFi web server
+- Execute USB gadget mode via the Linux kernel
+
+The Raspberry Pi Zero 2 W runs a full 64-bit ARM Linux OS with 512 MB of RAM, built-in 802.11n WiFi, and a USB OTG port. It is the minimum viable platform for a feature-complete eReader.
+
+**Why the Inky Impression 7.3"?**
+
+Pimoroni's Inky Impression is the only affordable consumer ePaper HAT that offers:
+
+- A large 7.3-inch panel (800×480 pixels)
+- 7-color ACeP (Advanced Color ePaper) output — black, white, red, green, blue, yellow, orange
+- A direct HAT form factor that plugs onto the Pi's 40-pin header without soldering
+- An EEPROM chip that allows the `inky` Python library to auto-detect the display model
+- Active Pimoroni software support
+
+The display refreshes in approximately 12–25 seconds at room temperature. This is not a bug — it is a fundamental property of electrophoretic displays that gives them their paper-like appearance and ultra-low power draw. The software is designed around this constraint.
+
+### 2.2 Bill of Materials
+
+| Component | Purpose | Approx. Cost |
+|-----------|---------|-------------|
+| Raspberry Pi Zero 2 W | Main computer | $15 |
+| Pimoroni Inky Impression 7.3" | ePaper display | $60 |
+| Pimoroni LiPo SHIM | Battery power regulation | $10 |
+| Single-cell LiPo battery (1000–2000 mAh) | Portable power | $8–15 |
+| 5× momentary push buttons (6mm or 12mm) | Navigation input | $2 |
+| microSD card (16 GB+) | OS and book storage | $8 |
+| GPIO female-to-female jumper wires | Button connections | $3 |
+| Small enclosure or 3D-printed case | Physical housing | varies |
+
+**Total estimated cost: ~$100–110**, comparable to a used Kindle but fully open source.
+
+### 2.3 GPIO Pinout and Button Wiring
+
+The Inky Impression plugs directly onto the full 40-pin GPIO header. Buttons connect to exposed header pins using female-to-female jumper wires, or via a GPIO breakout board.
+
+Each button connects between its assigned GPIO pin and any GND pin. The `gpiozero` library enables internal pull-up resistors, so no external resistors are required.
+
+```
+GPIO Header (BCM numbering)
+─────────────────────────────────────────────────
+Pin  1 (3.3V)   Pin  2 (5V)
+Pin  3 (GPIO2)  Pin  4 (5V)
+Pin  5 (GPIO3)  Pin  6 (GND)
+...
+Pin 29 (GPIO5)  Pin 30 (GND)    ← PREV button
+Pin 31 (GPIO6)  Pin 32 (GPIO12)
+Pin 33 (GPIO13) Pin 34 (GND)    ← NEXT button uses GND here
+Pin 35 (GPIO19) Pin 36 (GPIO16) ← SELECT button
+Pin 37 (GPIO26) Pin 38 (GPIO20) ← POWER button
+Pin 39 (GND)    Pin 40 (GPIO21)
+...
+Pin 15 (GPIO22) Pin 16 (GPIO23)
+Pin 17 (3.3V)   Pin 18 (GPIO24) ← BACK button
+```
+
+**Button assignments:**
+
+| Button | BCM GPIO | Physical Pin | Connect to GND at |
+|--------|----------|--------------|-------------------|
+| PREV   | GPIO 5   | Pin 29       | Pin 30            |
+| NEXT   | GPIO 6   | Pin 31       | Pin 34            |
+| SELECT | GPIO 16  | Pin 36       | Pin 34            |
+| BACK   | GPIO 24  | Pin 18       | Pin 25            |
+| POWER  | GPIO 26  | Pin 37       | Pin 39            |
+
+All pin assignments are overridable via `config/settings.yaml`.
+
+**Inky Impression internal connections** (managed automatically by the HAT):
+
+| Signal | GPIO |
+|--------|------|
+| SPI MOSI | GPIO 10 |
+| SPI SCLK | GPIO 11 |
+| SPI CE0  | GPIO 8  |
+| DC       | GPIO 22 |
+| RST      | GPIO 27 |
+| BUSY     | GPIO 17 |
+| I2C SDA (EEPROM) | GPIO 2 |
+| I2C SCL (EEPROM) | GPIO 3 |
+
+### 2.4 Power System
+
+The **Pimoroni LiPo SHIM** sits between the Pi and the HAT stack (or solders directly to the GPIO header). It uses a TPS61232 boost converter running at ~96% efficiency to step a 3.7V LiPo cell up to the 5V the Pi requires.
+
+**Important limitation:** The LiPo SHIM does not include a charging circuit. The battery must be charged with an external TP4056-based module or removed and charged separately.
+
+For a more complete power solution, the **PiJuice HAT** from Pi Supply is a direct alternative that adds:
+- On-board charging via USB
+- Battery level monitoring via I2C Python API
+- Configurable wake-on-alarm (scheduled power-on)
+- Hardware watchdog and auto-shutdown on low battery
+
+The software is structured so that battery monitoring can be added to `src/ui/app.py` without changing any other module.
+
+**Power button behavior:**
+
+| Press duration | Action |
+|---------------|--------|
+| < 3 seconds   | Toggle sleep / wake |
+| ≥ 3 seconds   | Safe system shutdown (`sudo shutdown -h now`) |
+
+---
+
+## 3. Software Architecture
+
+### 3.1 System Overview
+
+PiBook is a single Python application composed of six subsystems that communicate through direct function calls and a shared application state object. There is no message bus, no IPC, and no network protocol between internal components — keeping complexity low and the code readable.
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                        main.py                              │
+│  (entry point — wires all subsystems, starts threads)       │
+└──────┬───────────┬──────────────┬──────────────┬────────────┘
+       │           │              │              │
+       ▼           ▼              ▼              ▼
+  ┌─────────┐ ┌─────────┐ ┌──────────────┐ ┌──────────────┐
+  │  ui/    │ │ input/  │ │  transfer/   │ │   storage/   │
+  │  app.py │ │buttons  │ │  web_server  │ │  library_db  │
+  │(state   │ │(gpiozero│ │  (Flask)     │ │  (SQLite)    │
+  │machine) │ │/keyboard│ │  usb_gadget  │ │  page_cache  │
+  └──┬──────┘ └─────────┘ └──────────────┘ └──────────────┘
+     │
+     ├── ┌──────────────────────────────────────────┐
+     │   │            display/                      │
+     │   │  inky_driver.py  ←──→  renderer.py       │
+     │   │  (hardware I/O)         (PIL composition) │
+     │   └──────────────────────────────────────────┘
+     │
+     └── ┌──────────────────────────────────────────┐
+         │             formats/                     │
+         │  EPUBReader  PyMuPDFReader  TXTReader     │
+         │  RTFReader   (+ factory __init__.py)      │
+         └──────────────────────────────────────────┘
+```
+
+### 3.2 Module Map
+
+```
+src/
+├── main.py                 Application entry point
+├── config.py               Settings loader and constant exports
+│
+├── display/
+│   ├── inky_driver.py      Hardware abstraction for the Inky Impression
+│   └── renderer.py         Pure PIL rendering functions (no hardware dep.)
+│
+├── formats/
+│   ├── __init__.py         get_reader() factory, SUPPORTED_EXTENSIONS set
+│   ├── base.py             BookReader abstract base class + BookMeta dataclass
+│   ├── epub_reader.py      EPUB 2/3 reader (ebooklib + BeautifulSoup4)
+│   ├── pymupdf_reader.py   Multi-format reader (PDF/MOBI/FB2/CBZ/CBR/XPS)
+│   ├── txt_reader.py       Plain text and HTML reader
+│   └── rtf_reader.py       Rich Text Format reader (striprtf)
+│
+├── storage/
+│   ├── library_db.py       SQLite-backed book library and reading state
+│   └── page_cache.py       Disk-backed rendered page cache
+│
+├── input/
+│   └── buttons.py          GPIO button handler (gpiozero) with keyboard mock
+│
+├── transfer/
+│   ├── web_server.py       Flask web UI for WiFi book transfer
+│   └── usb_gadget.py       USB mass storage gadget management
+│
+└── ui/
+    └── app.py              Main application state machine (App class)
+```
+
+**Import convention:** `src/` is added to `sys.path` by `main.py`, so all imports are flat (e.g., `import config`, `from display import renderer`). Sub-packages use relative imports internally.
+
+### 3.3 Threading Model
+
+PiBook runs three concurrent threads plus the main thread:
+
+| Thread | Name | Responsibility |
+|--------|------|---------------|
+| Main | `MainThread` | Blocks on `threading.Event().wait()` after startup |
+| Web server | `web-server` | Flask development server on port 8080 |
+| Sleep watchdog | `sleep-watchdog` | Polls for inactivity, triggers auto-sleep |
+| GPIO (gpiozero) | internal | gpiozero manages its own event threads per button |
+
+All button callbacks acquire `App._lock` (a `threading.Lock`) before modifying application state or triggering a display refresh. This prevents race conditions between simultaneous button presses and the sleep watchdog.
+
+The display push (`inky_driver.show()`) is a blocking call that takes 12–25 seconds. This is intentional — it runs on the calling thread (whichever button was pressed), naturally serializing display updates without an explicit queue.
+
+---
+
+## 4. Display System
+
+### 4.1 The ePaper Constraint
+
+ePaper displays are fundamentally different from LCD or OLED screens. Understanding this shapes every design decision in the display system:
+
+- **Full-panel refresh only.** The Inky Impression does not support partial refresh. Every update redraws the entire 800×480 panel.
+- **Slow refresh cycle.** Each update takes approximately 12–25 seconds depending on temperature. At 20°C expect ~15 seconds; at 10°C expect ~25 seconds.
+- **Persistent display.** The image remains visible indefinitely with zero power draw. This makes ePaper ideal for a device that shows the same page for minutes at a time.
+- **Color limitations.** The 7-color ACeP palette (black, white, red, green, blue, yellow, orange) is not a full-color gamut. Text rendering uses only black and white; UI chrome uses dark gray for secondary elements.
+
+**Design consequence:** PiBook renders pages eagerly (not lazily) and caches the result to disk. A second button press that would re-request the same page always hits the cache, never the display hardware again.
+
+### 4.2 Display Pipeline
+
+Every screen update follows this pipeline:
+
+```
+Button pressed
+      │
+      ▼
+App._handle_*()                   (state machine decides what to show)
+      │
+      ▼
+App._render_current_state()       (selects the right renderer function)
+      │
+      ├── page_cache.get()         (check disk cache first)
+      │        │ hit
+      │        └──────────────────────────────────────────┐
+      │                                                   │
+      │         miss                                      │
+      ▼                                                   │
+BookReader.get_page(n)            (extract content)       │
+      │                                                   │
+      ▼                                                   │
+renderer.render_text_page()       (compose 800×480 PIL Image)
+   or renderer.render_image_page()                        │
+      │                                                   │
+      ▼                                                   │
+page_cache.put()                  (save PNG to disk)      │
+      │                                                   │
+      └──────────────── PIL Image ◄────────────────────────┘
+                             │
+                             ▼
+                    inky_driver.show()     (push to hardware via SPI)
+                             │
+                             ▼
+                    Inky Impression updates (~12-25s)
+```
+
+### 4.3 Renderer Design
+
+`src/display/renderer.py` contains only pure functions — it has no internal state, no hardware dependency, and no side effects beyond returning a PIL Image. This makes it trivially testable and runnable on any machine.
+
+**Four render functions:**
+
+| Function | Used for |
+|----------|---------|
+| `render_text_page(paragraphs, ...)` | Text-based books (EPUB, PDF text, TXT, RTF) |
+| `render_image_page(pil_image, ...)` | Comics, scanned PDFs, image-based content |
+| `render_list_screen(items, ...)` | Library list, Settings screen |
+| `render_home_screen(...)` | Home/splash screen |
+
+**Text layout algorithm** (`render_text_page`):
+
+1. Load TrueType font at the requested size via `PIL.ImageFont.truetype()`
+2. For each paragraph, call `_wrap_text()` to measure and word-wrap lines using `font.getlength()` (pixel-accurate, not character-count)
+3. Advance `y` by `font_size × line_spacing` per line, plus 40% of line height as a paragraph gap
+4. Stop when `y` would exceed `display_height − margin_bottom`
+5. Draw the status bar (book title left, page number right) and progress bar (filled black strip at bottom)
+
+**Color palette** — the renderer uses only four values, all valid in the Inky Impression's 7-color gamut:
+
+```python
+BLACK      = (0,   0,   0)    # body text, headers, progress bar fill
+WHITE      = (255, 255, 255)  # page background
+DARK_GRAY  = (80,  80,  80)   # secondary text, separator lines
+LIGHT_GRAY = (200, 200, 200)  # list selection highlight, progress bar bg
+```
+
+**Font resolution** — `config.resolve_font()` searches for TrueType fonts in this order:
+1. Bundled fonts in `assets/fonts/` (if present)
+2. Liberation Serif/Sans from the system font directories
+3. FreeSerif/FreeSans
+4. DejaVu Serif/Sans
+5. Pillow's built-in bitmap default (fallback, no TrueType required)
+
+### 4.4 Page Cache
+
+`src/storage/page_cache.py` stores rendered PIL Images as PNG files on the microSD card, keyed by a 12-character MD5 hash of `"{book_id}_{page_index}_{font_size}"`.
+
+**Why a disk cache rather than a memory cache?**
+
+The Raspberry Pi Zero 2 W has 512 MB of RAM shared between the OS, Python runtime, all loaded libraries, and the running application. A single 800×480 RGB image is 1.15 MB uncompressed. Caching even 20 pages would consume ~23 MB — acceptable, but unnecessary when the microSD card is 1000× cheaper than RAM and the bottleneck is always the ePaper refresh (12–25 seconds), not the PNG decode (< 50 ms).
+
+The cache is invalidated (cleared entirely) when font size changes, since cached images at the old size would render incorrectly.
+
+---
+
+## 5. Ebook Format Support
+
+### 5.1 Format Reader Architecture
+
+All format readers implement the `BookReader` abstract base class from `src/formats/base.py`:
+
+```python
+class BookReader(ABC):
+
+    def load(self) -> BookMeta:
+        """Parse the book. Must be called before get_page()."""
+
+    def page_count(self) -> int:
+        """Total display pages after pagination."""
+
+    def get_page(self, page_index: int) -> list[str] | Image.Image:
+        """Return paragraphs (text mode) or PIL Image (image mode)."""
+
+    @property
+    def is_image_based(self) -> bool:
+        """True for comics and scanned PDFs."""
+
+    def close(self) -> None:
+        """Release file handles."""
+```
+
+`BookMeta` is a dataclass holding `title`, `author`, `format`, `cover` (optional PIL Image), and `toc` (list of `{"title": str, "page": int}` dicts).
+
+The `get_reader(path)` factory in `src/formats/__init__.py` maps file extensions to reader classes using lazy `importlib.import_module()` calls — format-specific dependencies (PyMuPDF, ebooklib, etc.) are only imported when actually needed, keeping startup time fast.
+
+### 5.2 Supported Formats
+
+| Format | Extension(s) | Reader Class | Library |
+|--------|-------------|--------------|---------|
+| EPUB 2 & 3 | `.epub` | `EPUBReader` | `ebooklib` + `beautifulsoup4` |
+| PDF | `.pdf` | `PyMuPDFReader` | `PyMuPDF` (fitz) |
+| MOBI / AZW / AZW3 | `.mobi`, `.azw`, `.azw3` | `PyMuPDFReader` | `PyMuPDF` |
+| FictionBook 2 | `.fb2` | `PyMuPDFReader` | `PyMuPDF` |
+| Comic Book ZIP | `.cbz` | `PyMuPDFReader` | `PyMuPDF` |
+| Comic Book RAR | `.cbr` | `PyMuPDFReader` | `PyMuPDF` |
+| XPS / OpenXPS | `.xps` | `PyMuPDFReader` | `PyMuPDF` |
+| Plain Text | `.txt` | `TXTReader` | built-in |
+| HTML (single file) | `.html`, `.htm` | `TXTReader` | `beautifulsoup4` |
+| Rich Text Format | `.rtf` | `RTFReader` | `striprtf` |
+
+**MOBI/AZW note:** PyMuPDF can open unencrypted MOBI and AZW files purchased DRM-free or side-loaded. Files protected by Amazon's DRM cannot be opened and will produce an error.
+
+**EPUB vs PyMuPDF:** EPUBReader uses `ebooklib` natively rather than PyMuPDF's EPUB support because `ebooklib` provides richer chapter-level metadata, table of contents extraction, and cover image access. PyMuPDF is used as a fallback for all other formats due to its exceptional breadth of support.
+
+### 5.3 Text Pagination Algorithm
+
+Text pagination happens at `load()` time, not at render time, so that `page_count()` is immediately available for the progress bar. The algorithm lives in `epub_reader._paginate_paragraphs()` and is shared by all text-based readers.
+
+**Algorithm:**
+
+1. Read all configured layout parameters from `config/settings.yaml` (font size, line spacing, margins)
+2. Calculate `lines_per_page = usable_height / (font_size × line_spacing)`
+3. Estimate `chars_per_line = usable_width / (font_size × 0.55)` — the 0.55 factor is a conservative average character width coefficient for proportional serif fonts
+4. For each paragraph, estimate the number of wrapped lines: `ceil(len(paragraph) / chars_per_line) + 1` (the +1 accounts for the paragraph gap)
+5. Accumulate paragraphs into the current page until adding the next paragraph would exceed `lines_per_page`
+6. Start a new page
+
+**Why estimate rather than measure?** Measuring the exact pixel-wrapped line count requires loading a font and measuring each word — which is what `renderer._wrap_text()` does at render time. Pre-pagination uses the estimate to produce page counts that are accurate within ±1 page. The rendered page will never overflow the display even if the estimate is slightly off, because `renderer.render_text_page()` has its own overflow guard (`if y + line_h > H - mb: break`).
+
+### 5.4 Image-Based Content
+
+**PyMuPDFReader** auto-detects whether a document is text-based or image-based:
+
+```python
+def _is_scanned(self) -> bool:
+    """If fewer than half of the first 5 pages have meaningful text, treat as scanned."""
+    sample = min(5, self._doc.page_count)
+    text_pages = sum(1 for i in range(sample)
+                     if len(self._doc[i].get_text().strip()) >= 50)
+    return text_pages < sample // 2
+```
+
+Comic book formats (`.cbz`, `.cbr`) always use image mode. Scanned PDFs auto-detect to image mode.
+
+In image mode, `get_page()` renders the document page to a PIL Image using PyMuPDF's `page.get_pixmap()`, scaled so the page fits within the display bounds. `renderer.render_image_page()` then centers it horizontally on a white canvas and adds the status bar.
+
+---
+
+## 6. User Interface
+
+### 6.1 State Machine
+
+The application is modeled as an explicit finite state machine in `src/ui/app.py`. The `State` enum has five values:
+
+```
+                    ┌─────────┐
+              ┌────►│  HOME   │◄────┐
+              │     └────┬────┘     │
+         BACK │     SELECT│    BACK │
+              │          ▼          │
+              │     ┌─────────┐     │
+              │     │ LIBRARY │─────┤
+              │     └────┬────┘     │
+              │     SELECT│         │
+              │          ▼          │
+              │     ┌─────────┐     │
+              └─────│ READER  │     │
+                    └─────────┘     │
+                                    │
+         BACK from HOME:            │
+              ┌──────────┐          │
+              │ SETTINGS │──────────┘
+              └──────────┘
+
+    From any non-SLEEP state:
+         POWER short ──► SLEEP ──► (previous state) via POWER short
+         POWER long  ──► SHUTDOWN
+```
+
+**State data:**
+
+Each state owns a slice of the App's instance state:
+
+| State | Relevant fields |
+|-------|----------------|
+| LIBRARY | `_books` (list), `_lib_cursor` (int) |
+| READER | `_reader`, `_meta`, `_page_index`, `_total_pages`, `_current_book_id` |
+| SETTINGS | `_settings_cursor`, `_font_size`, `_usb_mode`, `_web_ip` |
+| SLEEP | `_prev_state` (to restore on wake) |
+
+**Thread safety:** Every public button callback (`on_prev`, `on_next`, `on_select`, `on_back`) acquires `self._lock` before calling the private `_handle_*` method. `on_power_short` and `on_power_long` also acquire the lock. This makes the state machine safe to call from gpiozero's internal event threads.
+
+### 6.2 Screen Designs
+
+**Home Screen**
+
+```
+┌──────────────────────────────────────────────────────────────┐
+│                                                              │
+│                                                              │
+│                         PiBook                               │
+│     ──────────────────────────────────────────────────       │
+│     Continue reading:                                        │
+│     The Great Gatsby                                         │
+│                                                              │
+│                                                              │
+│                                                              │
+│     SELECT  →  Library              WiFi: http://10.0.0.5   │
+│     BACK    →  Settings                           :8080      │
+└──────────────────────────────────────────────────────────────┘
+```
+
+**Library Screen**
+
+```
+┌──────────────────────────────────────────────────────────────┐
+│ Library                                                      │  ← black header bar
+├──────────────────────────────────────────────────────────────┤
+│ ┌──────────────────────────────────────────────────────────┐ │  ← selected (highlighted)
+│ │ The Great Gatsby                                         │ │
+│ │ F. Scott Fitzgerald                                      │ │
+│ └──────────────────────────────────────────────────────────┘ │
+│   Dune                                                       │
+│   Frank Herbert                                              │
+│                                                              │
+│   Moby Dick                                                  │
+│   Herman Melville                                            │
+│                                                              │
+│   Batman Vol. 1 (CBZ)                                        │
+│   DC Comics                                                  │
+└──────────────────────────────────────────────────────────────┘
+```
+
+Up to 8 items are shown at a time. A sliding window keeps the selected item visible as the cursor moves.
+
+**Reader Screen**
+
+```
+┌──────────────────────────────────────────────────────────────┐
+│  In my younger and more vulnerable years my father           │
+│  gave me some advice that I've been turning over in          │
+│  my mind ever since.                                         │
+│                                                              │
+│  "Whenever you feel like criticizing anyone," he told        │
+│  me, "just remember that all the people in this world        │
+│  haven't had the advantages that you've had."                │
+│                                                              │
+│  He didn't say any more, but we've always been               │
+│  unusually communicative in a reserved way, and I            │
+│  understood that he meant a great deal more than that.       │
+│                                                              │
+│  In consequence, I'm inclined to reserve all judgments,      │
+│  a habit that has opened up many curious natures to me       │
+│  and also made me the victim of not a few veteran bores.     │
+├──────────────────────────────────────────────────────────────┤
+│ The Great Gatsby                                    3/187    │  ← status bar
+│▓▓░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░│  ← progress bar
+└──────────────────────────────────────────────────────────────┘
+```
+
+**Settings Screen**
+
+```
+┌──────────────────────────────────────────────────────────────┐
+│ Settings                                                     │
+├──────────────────────────────────────────────────────────────┤
+│ ┌──────────────────────────────────────────────────────────┐ │
+│ │ Font Size: 20                                            │ │
+│ │ SELECT to cycle                                          │ │
+│ └──────────────────────────────────────────────────────────┘ │
+│   USB Mode: OFF                                              │
+│   SELECT to toggle                                           │
+│                                                              │
+│   WiFi: 10.0.0.5                                             │
+│   http://10.0.0.5:8080                                       │
+│                                                              │
+│   Rescan Library                                             │
+│   Find new books                                             │
+└──────────────────────────────────────────────────────────────┘
+```
+
+### 6.3 Button Behavior
+
+| Button | HOME | LIBRARY | READER | SETTINGS | SLEEP |
+|--------|------|---------|--------|----------|-------|
+| PREV | — | Scroll up | Previous page | Scroll up | — |
+| NEXT | — | Scroll down | Next page | Scroll down | — |
+| SELECT | Open library | Open book | Cycle font size | Execute action | — |
+| BACK | Open settings | Return to home | Return to library | Return to home | — |
+| POWER (short) | Sleep | Sleep | Sleep | Sleep | Wake |
+| POWER (long) | Shutdown | Shutdown | Shutdown | Shutdown | Shutdown |
+
+**Font size cycling** (SELECT in reader): steps through `[16, 18, 20, 22, 24, 28]` pt. On each change, the page cache is cleared and the current page re-renders at the new size.
+
+---
+
+## 7. Storage and Library Management
+
+### 7.1 Database Schema
+
+PiBook uses a SQLite database stored at `~/.pibook/library.db`. The schema is minimal and deliberately stable — adding new fields in the future should be done with `ALTER TABLE`, not a schema replacement.
+
+```sql
+CREATE TABLE books (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    path        TEXT    UNIQUE NOT NULL,   -- absolute path to file on disk
+    title       TEXT    NOT NULL DEFAULT 'Unknown Title',
+    author      TEXT    NOT NULL DEFAULT 'Unknown Author',
+    format      TEXT    NOT NULL DEFAULT '',   -- e.g. 'EPUB', 'PDF'
+    total_pages INTEGER NOT NULL DEFAULT 0,    -- display pages after pagination
+    added_at    TEXT    NOT NULL               -- ISO 8601 UTC timestamp
+);
+
+CREATE TABLE reading_state (
+    book_id     INTEGER PRIMARY KEY REFERENCES books(id) ON DELETE CASCADE,
+    page_index  INTEGER NOT NULL DEFAULT 0,    -- 0-based display page index
+    last_read   TEXT    NOT NULL               -- ISO 8601 UTC timestamp
+);
+```
+
+`reading_state` uses `ON DELETE CASCADE` so that removing a book from the library also removes its reading position. The `last_read` timestamp on `reading_state` drives the "Continue reading" feature on the home screen (most recently read book via a JOIN sorted by `last_read DESC`).
+
+### 7.2 Library Scanning
+
+`library_db.scan_books()` walks `~/Books/` recursively and adds any file whose extension is in `SUPPORTED_EXTENSIONS` and whose path is not already in the database.
+
+For each new file, it instantiates the appropriate reader, calls `load()` to extract metadata and compute page count, then inserts a row. Files that exist in the DB but not on disk are automatically removed.
+
+Scanning is triggered at three points:
+1. Application startup
+2. After a file is uploaded via the web UI
+3. When "Rescan Library" is selected in Settings (covers USB mass storage drops)
+
+**Performance note:** Scanning a library of 100 EPUB files takes roughly 15–30 seconds on a Zero 2 W because each file is fully parsed. This happens in the background before the first screen is shown. Future optimization could store a hash of each file and skip re-parsing unchanged files.
+
+### 7.3 Reading Position Persistence
+
+Reading position is saved as a `page_index` (0-based integer) in `reading_state`:
+
+- Saved on **every page turn** (forward or backward)
+- Saved when **closing a book** (navigating back to library)
+- Saved on **shutdown** (via the shutdown handler)
+
+On book open, `get_reading_state(book_id)` returns the saved `page_index` (defaulting to 0 if never read), and the reader jumps directly to that page.
+
+---
+
+## 8. File Transfer
+
+### 8.1 WiFi Web UI
+
+`src/transfer/web_server.py` runs a Flask application in a background daemon thread on port 8080. It starts automatically with the application and requires no user configuration beyond being connected to WiFi.
+
+**API endpoints:**
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/` | HTML management page (browser-facing) |
+| `GET` | `/api/books` | JSON array of all books in the library |
+| `POST` | `/api/upload` | Upload a book file (multipart/form-data) |
+| `GET` | `/api/download/<id>` | Download a book by ID |
+| `DELETE` | `/api/books/<id>` | Delete a book and remove its file |
+
+The HTML page is rendered from an inline template string (no external template files needed) and includes a JavaScript client that uses `fetch()` to call the JSON API. This avoids a full page reload on upload or delete.
+
+**Device IP discovery:** The web server detects its own IP by connecting a UDP socket to `8.8.8.8` and reading the local address — this trick works without actually sending any data and works correctly when multiple network interfaces are present.
+
+**Upload size limit:** Configurable in Flask via `MAX_CONTENT_LENGTH` (default: 256 MB), sufficient for any practical ebook file.
+
+**File name collision handling:** If a file with the same name already exists in `~/Books/`, the uploader appends `_1`, `_2`, etc. to the stem before saving.
+
+### 8.2 USB Mass Storage
+
+USB mass storage mode makes the Pi appear as a USB flash drive when connected to a host PC via the OTG USB port.
+
+**How it works:**
+
+1. `setup.sh` creates a 4 GB sparse FAT32 image file at `/data/pibook.img`
+2. `setup.sh` adds `dtoverlay=dwc2` to `/boot/config.txt` and `dwc2` to `/etc/modules` to enable the OTG controller
+3. When the user enables USB mode from Settings, `usb_gadget.enable()` runs `sudo modprobe g_mass_storage file=/data/pibook.img stall=0 ro=0`
+4. The host PC sees a new removable drive named **PIBOOK**
+5. The user copies ebook files onto the drive and safely ejects it
+6. The user selects "Rescan Library" in Settings to import the new books
+
+**Important:** Do not use the USB cable connected to the PWR IN port for OTG. Only the port labeled **USB** supports OTG mode. Use a data-capable cable — charge-only cables will not work.
+
+The `stall=0` parameter prevents USB protocol stalls that confuse some host operating systems. `ro=0` enables read-write access so the host can write files to the image.
+
+---
+
+## 9. Power Management
+
+PiBook has two levels of power management:
+
+**Software sleep** (POWER short press):
+- The application saves state and moves to `State.SLEEP`
+- The display is not updated again (ePaper holds the last image passively)
+- Button polling continues, waiting for a wake signal
+- CPU frequency can optionally be dropped to `powersave` governor
+- A sleep watchdog thread monitors inactivity and triggers sleep automatically after `sleep_timeout` seconds (default: 300, set to 0 to disable)
+
+**Full shutdown** (POWER long press ≥ 3 seconds):
+- Reading position is saved
+- Open file handles are closed
+- `sudo shutdown -h now` is called — the Pi halts cleanly, then the LiPo SHIM cuts power
+
+**Auto-sleep watchdog** runs in a daemon thread, waking every 10 seconds to check `time.monotonic() - last_activity`. Any button press resets `last_activity`. The watchdog does not fire while already in `State.SLEEP`.
+
+---
+
+## 10. Configuration Reference
+
+All configurable values live in `config/settings.yaml`. Changes take effect on the next application start (no hot-reload).
+
+```yaml
+display:
+  width: 800          # Display width in pixels
+  height: 480         # Display height in pixels
+  rotation: 0         # Display rotation: 0, 90, 180, or 270 degrees
+
+reader:
+  font_size: 20       # Default body font size in points
+  font_family: serif  # Font family: "serif" or "sans"
+  line_spacing: 1.4   # Line height multiplier (1.0 = no extra spacing)
+  margin_x: 30        # Left and right text margin in pixels
+  margin_top: 25      # Top text margin in pixels
+  margin_bottom: 40   # Bottom margin (reserved for status bar)
+
+buttons:
+  prev: 5             # BCM GPIO pin for PREV button
+  next: 6             # BCM GPIO pin for NEXT button
+  select: 16          # BCM GPIO pin for SELECT button
+  back: 24            # BCM GPIO pin for BACK button
+  power: 26           # BCM GPIO pin for POWER button
+  debounce: 0.05      # Debounce time in seconds
+  hold_time: 3.0      # Hold duration in seconds to trigger long-press
+
+storage:
+  books_dir: ~/Books              # Where book files are stored
+  cache_dir: ~/.pibook/cache      # Rendered page PNG cache
+  db_path: ~/.pibook/library.db   # SQLite database location
+
+transfer:
+  web_port: 8080                  # Flask web server port
+  usb_image: /data/pibook.img     # USB mass storage image file path
+  usb_image_size_gb: 4            # Image size in gigabytes (set once at setup)
+
+power:
+  sleep_timeout: 300  # Auto-sleep after N seconds of inactivity (0 = never)
+```
+
+---
+
+## 11. Setup and Installation
+
+### 11.1 Prerequisites
+
+- Raspberry Pi Zero 2 W
+- Pimoroni Inky Impression 7.3" display (plugged onto the 40-pin header)
+- microSD card (16 GB+ recommended)
+- Raspberry Pi OS Lite 64-bit, freshly flashed and booted
+- Network access (WiFi configured in Pi Imager advanced settings)
+
+### 11.2 Installation Steps
+
+**On your PC**, flash the SD card with Raspberry Pi Imager. In the advanced settings:
+- Set hostname: `pibook`
+- Enable SSH, set username and password
+- Configure your WiFi credentials
+
+**Boot the Pi**, then SSH in:
+
+```bash
+ssh pi@pibook.local
+```
+
+**Clone and run setup:**
+
+```bash
+git clone <repo-url> ~/workspace/ePaper
+cd ~/workspace/ePaper
+bash setup.sh
+sudo reboot
+```
+
+PiBook starts automatically after reboot. The web UI is available at `http://pibook.local:8080`.
+
+### 11.3 What setup.sh Does
+
+`setup.sh` runs the following steps in order:
+
+1. **System packages** — installs `python3-venv`, `libopenjp2-7`, `libatlas-base-dev`, `fonts-liberation`, `dosfstools` via `apt`
+2. **Enable SPI** — runs `sudo raspi-config nonint do_spi 0` to activate the SPI bus used by the Inky display
+3. **Python venv** — creates `.venv/` and upgrades pip
+4. **Python packages** — installs all packages from `requirements.txt`
+5. **Books directory** — creates `~/Books/`
+6. **USB gadget config** — appends `dtoverlay=dwc2` to `/boot/config.txt` and `dwc2` to `/etc/modules`
+7. **USB image** — creates `/data/pibook.img` (4 GB, FAT32, labeled PIBOOK) using `dd` + `mkdosfs`
+8. **Systemd service** — writes `/etc/systemd/system/pibook.service` with correct paths for the current user and enables it
+9. **Sudo permissions** — writes `/etc/sudoers.d/pibook` allowing passwordless `shutdown`, `modprobe`, and `rmmod` for the `pi` user
+
+**Service management:**
+
+```bash
+sudo systemctl start pibook       # Start manually
+sudo systemctl stop pibook        # Stop
+sudo systemctl restart pibook     # Restart after code changes
+journalctl -u pibook -f           # Live log stream
+journalctl -u pibook -n 100       # Last 100 log lines
+```
+
+---
+
+## 12. Development Without Hardware
+
+The entire application is designed to run on any Linux or macOS machine without an ePaper display or GPIO hardware.
+
+```bash
+git clone <repo-url> pibook
+cd pibook
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+cd src
+python main.py
+```
+
+**Mock display:** When `inky` hardware is not detected, `inky_driver.show()` saves the rendered PIL Image to `/tmp/pibook_screen.png`. Open this file in any image viewer to inspect the rendered output. On systems with a live image viewer (e.g., `eog`, `feh --auto-reload`), you can watch the display update in real time.
+
+**Mock buttons:** When `gpiozero` detects no GPIO hardware, `buttons.py` falls back to a raw keyboard reader:
+
+| Key | Button |
+|-----|--------|
+| `q` | PREV   |
+| `e` | NEXT   |
+| `s` | SELECT |
+| `a` | BACK   |
+| `p` | POWER (short) |
+| `x` | POWER (long) |
+
+The keyboard reader uses `tty.setraw()` for single-keypress input without Enter. Press `Ctrl+C` to exit.
+
+**Testing a format reader in isolation:**
+
+```python
+from formats import get_reader
+
+reader = get_reader("my_book.epub")
+meta = reader.load()
+print(meta.title, meta.author, reader.page_count())
+page = reader.get_page(0)
+print(page)  # list of paragraph strings
+reader.close()
+```
+
+**Testing the renderer in isolation:**
+
+```python
+from display.renderer import render_text_page
+img = render_text_page(
+    ["This is paragraph one.", "This is paragraph two."],
+    page_num=1, total_pages=42, title="Test Book"
+)
+img.save("/tmp/test_page.png")
+```
+
+---
+
+## 13. Project Structure
+
+```
+ePaper/
+├── README.md                       This file
+├── requirements.txt                Python package dependencies
+├── setup.sh                        One-time system setup script
+│
+├── config/
+│   └── settings.yaml               User-editable configuration
+│
+├── systemd/
+│   └── pibook.service              Systemd service unit (template)
+│
+├── assets/
+│   └── fonts/                      Optional bundled TrueType fonts (OFL licensed)
+│                                   Place LiberationSerif-Regular.ttf etc. here
+│                                   to override system fonts
+│
+├── docs/
+│   ├── hardware_wiring.md          GPIO pinout, button wiring, assembly notes
+│   └── setup_guide.md              Step-by-step Pi OS and software setup
+│
+└── src/
+    ├── main.py                     Entry point — wires subsystems, starts threads
+    ├── config.py                   Settings loader, path constants, font resolver
+    │
+    ├── display/
+    │   ├── __init__.py
+    │   ├── inky_driver.py          Inky Impression hardware wrapper (mock-safe)
+    │   └── renderer.py             Pure PIL page composition functions
+    │
+    ├── formats/
+    │   ├── __init__.py             get_reader() factory, SUPPORTED_EXTENSIONS
+    │   ├── base.py                 BookReader ABC, BookMeta dataclass
+    │   ├── epub_reader.py          EPUB 2/3 (ebooklib + BeautifulSoup4)
+    │   ├── pymupdf_reader.py       PDF, MOBI, AZW, FB2, CBZ, CBR, XPS (PyMuPDF)
+    │   ├── txt_reader.py           Plain text and HTML
+    │   └── rtf_reader.py           RTF (striprtf)
+    │
+    ├── storage/
+    │   ├── __init__.py
+    │   ├── library_db.py           SQLite library, book metadata, reading state
+    │   └── page_cache.py           Disk PNG cache for rendered pages
+    │
+    ├── input/
+    │   ├── __init__.py
+    │   └── buttons.py              gpiozero ButtonHandler + keyboard mock
+    │
+    ├── transfer/
+    │   ├── __init__.py
+    │   ├── web_server.py           Flask web UI on port 8080
+    │   └── usb_gadget.py           g_mass_storage enable/disable
+    │
+    └── ui/
+        ├── __init__.py
+        ├── app.py                  App state machine, screen routing
+        └── screens/
+            └── __init__.py
+```
+
+---
+
+## 14. Dependencies
+
+All dependencies are pinned to minimum versions in `requirements.txt`. The table below explains why each package was chosen.
+
+| Package | Version | Purpose | Rationale |
+|---------|---------|---------|-----------|
+| `inky[rpi]` | ≥ 2.3.0 | Inky Impression hardware driver | Official Pimoroni library; `[rpi]` extra installs RPi-specific GPIO dependencies |
+| `pillow` | ≥ 10.0.0 | Image composition and font rendering | Industry standard PIL fork; used for all screen rendering |
+| `ebooklib` | ≥ 0.18 | EPUB 2/3 parsing | Most complete Python EPUB library; handles spine, TOC, and metadata |
+| `beautifulsoup4` | ≥ 4.12 | HTML parsing within EPUB chapters | Required by ebooklib for XHTML content extraction |
+| `PyMuPDF` | ≥ 1.24.0 | PDF, MOBI, FB2, CBZ, CBR, XPS | Single library supporting 9 formats; renders to PIL Image natively |
+| `striprtf` | ≥ 0.0.26 | RTF to plain text conversion | Lightweight; no native Python RTF library with better support exists |
+| `gpiozero` | ≥ 2.0 | GPIO button handling | Official Raspberry Pi recommended library; Pythonic API, no cleanup needed |
+| `flask` | ≥ 3.0 | WiFi web server | Lightweight WSGI framework; ideal for embedded single-user web UIs |
+| `pyyaml` | ≥ 6.0 | Configuration file parsing | Standard YAML library; `config/settings.yaml` is human-editable |
+| `lxml` | ≥ 5.0 | Fast XML/HTML parser backend | Used by BeautifulSoup4 for EPUB HTML parsing; significantly faster than html.parser |
+| `qrcode` | ≥ 7.4 | QR code generation | Optional — for displaying the web UI URL as a QR code on the Settings screen |
+
+---
+
+## 15. Extending PiBook
+
+The modular architecture is designed to make common extensions straightforward.
+
+**Adding a new ebook format:**
+
+1. Create `src/formats/myformat_reader.py` inheriting from `BookReader`
+2. Implement `load()`, `page_count()`, and `get_page()`
+3. Add the file extension mapping to `_FORMAT_MAP` in `src/formats/__init__.py`
+
+That's it — the factory, library scanner, web uploader, and USB importer all use `SUPPORTED_EXTENSIONS` automatically.
+
+**Adding a new UI screen:**
+
+1. Add a new value to the `State` enum in `src/ui/app.py`
+2. Add transition logic to the relevant `_handle_*` methods
+3. Add a render branch to `_render_current_state()`
+4. Add a render function to `src/display/renderer.py` if a new layout is needed
+
+**Adding battery level display:**
+
+If using PiJuice, install `pijuice-base` and call the Python API:
+```python
+from pijuice import PiJuice
+pj = PiJuice(1, 0x14)
+level = pj.status.GetChargeLevel()['data']
+```
+Add this reading to the home or settings screen render functions.
+
+**Changing button layout:**
+
+Edit the BCM pin numbers in `config/settings.yaml`. No code changes required.
+
+**Running the web UI on a different port:**
+
+Change `transfer.web_port` in `config/settings.yaml`.
+
+**Disabling auto-sleep:**
+
+Set `power.sleep_timeout: 0` in `config/settings.yaml`.
+
+---
+
+## 16. Known Limitations and Future Work
+
+**Current limitations:**
+
+- **ePaper refresh latency.** The 12–25 second refresh makes rapid navigation feel slow. This is a hardware constraint of all electrophoretic displays and cannot be improved in software with the current panel.
+- **No partial refresh.** The Inky Impression 7.3" does not expose a partial refresh API. Some smaller ePaper panels do support this.
+- **MOBI/AZW DRM.** Files purchased from Amazon with DRM enabled cannot be opened. Only DRM-free MOBI/AZW files are supported.
+- **Single-threaded book loading.** Opening a long book with many chapters can take several seconds while pagination runs. The display shows the previous screen during this time.
+- **Library scan speed.** Initial library scan opens and parses every new file. A 100-book library may take 30+ seconds to scan at startup.
+- **No font bundling.** The repo does not include font files. If system Liberation fonts are not installed, Pillow's bitmap fallback is used (no TrueType quality).
+- **USB and WiFi are mutually independent.** The OTG USB port cannot simultaneously serve as a data connection and a power source. A powered USB hub with OTG passthrough would be needed for simultaneous charging and USB transfer.
+
+**Planned improvements:**
+
+- **Book covers** in the library view (extracted cover images displayed as thumbnails)
+- **Table of contents navigation** (jump-to-chapter menu in reader via SELECT long press)
+- **Bookmarks** (mark pages and jump between them)
+- **Search** within a book (text search with page jump)
+- **WiFi hotspot mode** (Pi broadcasts its own AP so transfer works without an existing network)
+- **Battery level indicator** on the home and settings screens (requires PiJuice or similar)
+- **Multiple font options** (allow choosing between bundled fonts)
+- **Incremental library scan** with file hash caching to skip unchanged books
+- **OPDS catalog server** (expose the library as a standard OPDS feed for Calibre and other clients)
+- **Landscape reading mode** for comics (rotate the display 90°)
+
+---
+
+## 17. License
+
+MIT License.
+
+Copyright (c) 2026 PiBook contributors.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+---
+
+*PiBook is an independent open source project and is not affiliated with Pimoroni, the Raspberry Pi Foundation, or Amazon.*

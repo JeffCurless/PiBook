@@ -1,0 +1,155 @@
+"""Multi-format reader using PyMuPDF (fitz).
+
+Supports: PDF, MOBI, AZW, FB2, CBZ, CBR, XPS.
+
+For text-based formats, text is extracted per page.
+For image-based formats (CBZ, CBR, scanned PDFs), PIL Images are returned.
+"""
+
+import logging
+import io
+from typing import Optional, Union
+
+import fitz  # PyMuPDF
+from PIL import Image
+
+from .base import BookReader, BookMeta
+import config
+from formats.epub_reader import _paginate_paragraphs
+
+log = logging.getLogger(__name__)
+
+# Formats that are natively image-per-page (comics)
+_IMAGE_FORMATS = {".cbz", ".cbr"}
+
+# Minimum text chars on a PDF page to treat it as text (vs scanned image)
+_MIN_TEXT_CHARS = 50
+
+
+class PyMuPDFReader(BookReader):
+
+    def __init__(self, path: str):
+        super().__init__(path)
+        self._doc: Optional[fitz.Document] = None
+        self._meta = BookMeta()
+        self._pages: list = []        # list[list[str]] or list[int] (doc page indices for images)
+        self._image_based = False
+
+    def load(self) -> BookMeta:
+        self._doc = fitz.open(self.path)
+
+        ext = self.path.rsplit(".", 1)[-1].lower()
+        self._meta.format = ext.upper()
+
+        # Metadata
+        meta = self._doc.metadata
+        self._meta.title = meta.get("title") or _stem(self.path)
+        self._meta.author = meta.get("author") or "Unknown Author"
+
+        # Cover
+        self._meta.cover = self._extract_cover()
+
+        # TOC
+        self._meta.toc = [
+            {"title": entry[1], "page": entry[2]}
+            for entry in self._doc.get_toc()
+        ]
+
+        # Detect if image-based
+        self._image_based = f".{ext}" in _IMAGE_FORMATS or self._is_scanned()
+        if self._image_based:
+            # One display page per document page
+            self._pages = list(range(self._doc.page_count))
+        else:
+            # Extract text and paginate
+            all_paragraphs = self._extract_all_text()
+            self._pages = _paginate_paragraphs(all_paragraphs)
+
+        self._loaded = True
+        log.info("%s loaded: %s — %d pages (image=%s)",
+                 self._meta.format, self._meta.title, len(self._pages), self._image_based)
+        return self._meta
+
+    def page_count(self) -> int:
+        return len(self._pages)
+
+    @property
+    def is_image_based(self) -> bool:
+        return self._image_based
+
+    def get_page(self, page_index: int) -> "list[str] | Image.Image":
+        if not self._loaded:
+            raise RuntimeError("Call load() first.")
+        idx = max(0, min(page_index, len(self._pages) - 1))
+
+        if self._image_based:
+            doc_page_idx = self._pages[idx]
+            return self._render_doc_page(doc_page_idx)
+        else:
+            return self._pages[idx]
+
+    def close(self) -> None:
+        if self._doc:
+            self._doc.close()
+            self._doc = None
+
+    # ------------------------------------------------------------------ helpers
+
+    def _extract_cover(self) -> Optional[Image.Image]:
+        # Try embedded image list on first page
+        if self._doc.page_count == 0:
+            return None
+        page = self._doc[0]
+        images = page.get_images(full=True)
+        if images:
+            xref = images[0][0]
+            try:
+                pix = fitz.Pixmap(self._doc, xref)
+                if pix.colorspace:
+                    pix = fitz.Pixmap(fitz.csRGB, pix)
+                return Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+            except Exception:
+                pass
+        return None
+
+    def _is_scanned(self) -> bool:
+        """Heuristic: if most pages have very little text, assume scanned."""
+        if self._doc.page_count == 0:
+            return False
+        sample_pages = min(5, self._doc.page_count)
+        text_pages = sum(
+            1 for i in range(sample_pages)
+            if len(self._doc[i].get_text().strip()) >= _MIN_TEXT_CHARS
+        )
+        return text_pages < sample_pages // 2
+
+    def _extract_all_text(self) -> list[str]:
+        paragraphs = []
+        for page in self._doc:
+            blocks = page.get_text("blocks")  # [(x0,y0,x1,y1,text,block_no,block_type)]
+            for block in blocks:
+                if block[6] == 0:  # text block (not image)
+                    text = block[4].strip()
+                    if text:
+                        for line in text.splitlines():
+                            line = line.strip()
+                            if line:
+                                paragraphs.append(line)
+        return paragraphs
+
+    def _render_doc_page(self, doc_page_idx: int) -> Image.Image:
+        """Render a document page to a PIL Image at display resolution."""
+        page = self._doc[doc_page_idx]
+        # Scale so the page fits on 800×480
+        page_rect = page.rect
+        scale_x = config.DISPLAY_WIDTH / page_rect.width
+        scale_y = config.DISPLAY_HEIGHT / page_rect.height
+        scale = min(scale_x, scale_y)
+        mat = fitz.Matrix(scale, scale)
+        pix = page.get_pixmap(matrix=mat, colorspace=fitz.csRGB)
+        return Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+
+
+def _stem(path: str) -> str:
+    from pathlib import Path
+    return Path(path).stem
