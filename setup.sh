@@ -18,15 +18,18 @@ echo "=== PiBook Setup ==="
 echo "[1/9] Installing system packages..."
 sudo apt-get update -qq
 sudo apt-get install -y \
-    python3-pip python3-venv \
-    libopenjp2-7 libatlas-base-dev \
+    python3-pip python3-venv python3-dev \
+    libopenjp2-7 libopenblas-dev \
     fonts-liberation \
     dosfstools \
+    swig \
+    liblgpio-dev \
     --no-install-recommends
 
-# 2. Enable SPI (needed for Inky display)
-echo "[2/9] Enabling SPI..."
+# 2. Enable SPI and I2C (needed for Inky display — SPI for data, I2C for autodetect)
+echo "[2/9] Enabling SPI and I2C..."
 sudo raspi-config nonint do_spi 0 || echo "raspi-config not available (non-Pi system?)"
+sudo raspi-config nonint do_i2c 0 || echo "raspi-config not available (non-Pi system?)"
 
 # 3. Python virtual environment
 echo "[3/9] Creating Python virtual environment..."
@@ -44,13 +47,25 @@ mkdir -p "$BOOKS_DIR"
 
 # 6. USB gadget kernel modules
 echo "[6/9] Configuring USB gadget mode..."
-BOOT_CONFIG="/boot/config.txt"
-if [ -f "$BOOT_CONFIG" ]; then
+# Pi OS Bookworm uses /boot/firmware/config.txt; older releases use /boot/config.txt
+if [ -f "/boot/firmware/config.txt" ]; then
+    BOOT_CONFIG="/boot/firmware/config.txt"
+elif [ -f "/boot/config.txt" ]; then
+    BOOT_CONFIG="/boot/config.txt"
+else
+    BOOT_CONFIG=""
+fi
+
+if [ -n "$BOOT_CONFIG" ]; then
     if ! grep -q "dtoverlay=dwc2" "$BOOT_CONFIG"; then
         echo "dtoverlay=dwc2" | sudo tee -a "$BOOT_CONFIG"
     fi
+    # Release SPI CS0 (GPIO8) so inky can claim it directly
+    if ! grep -q "dtoverlay=spi0-0cs" "$BOOT_CONFIG"; then
+        echo "dtoverlay=spi0-0cs" | sudo tee -a "$BOOT_CONFIG"
+    fi
 else
-    echo "  Warning: $BOOT_CONFIG not found. Skipping USB gadget config."
+    echo "  Warning: boot config.txt not found. Skipping boot overlays."
 fi
 
 MODULES_FILE="/etc/modules"

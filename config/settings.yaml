@@ -1,12 +1,12 @@
 # PiBook Configuration
 
 display:
-  width: 800
-  height: 480
-  rotation: 0          # 0, 90, 180, 270
+  width: 480
+  height: 800
+  rotation: -90         # degrees; -90 rotates landscape panel into portrait
 
 reader:
-  font_size: 20        # Default font size in points
+  font_size: 16        # Default font size in points
   font_family: "serif" # "serif" or "sans"
   line_spacing: 1.4    # Line height multiplier
   margin_x: 30         # Left/right margin in pixels

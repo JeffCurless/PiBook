@@ -107,7 +107,11 @@ class ButtonHandler:
         import termios
         print("\n[Mock buttons] q=PREV e=NEXT s=SELECT a=BACK p=POWER x=LONG-POWER\n")
         fd = sys.stdin.fileno()
-        old = termios.tcgetattr(fd)
+        try:
+            old = termios.tcgetattr(fd)
+        except termios.error:
+            log.warning("No TTY available — keyboard mock disabled (running as service?).")
+            return
         try:
             tty.setraw(fd)
             keymap = {

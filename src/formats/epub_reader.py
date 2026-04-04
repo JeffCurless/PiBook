@@ -18,11 +18,6 @@ import config
 
 log = logging.getLogger(__name__)
 
-# Approx characters per display page — calculated at render time,
-# but we pre-paginate by line count here using a rough estimate.
-_CHARS_PER_LINE = 60
-_LINES_PER_PAGE = 18  # conservative for font_size=20 on 800x480
-
 
 class EPUBReader(BookReader):
 
@@ -121,13 +116,23 @@ class EPUBReader(BookReader):
         return _paginate_paragraphs(all_paragraphs)
 
 
-def _paginate_paragraphs(paragraphs: list[str]) -> list[list[str]]:
-    """Split a flat list of paragraphs into display-page-sized chunks.
+def _measure_chars_per_line(font_size: int, usable_w: int) -> int:
+    """Return estimated characters per line using actual font metrics."""
+    try:
+        from PIL import ImageFont
+        font = ImageFont.truetype(config.resolve_font("serif"), font_size)
+        # Representative English lowercase + space sample
+        sample = "abcdefghijklmnopqrstuvwxyz abcdefghijklmnopqrstuvwxyz"
+        avg_char_w = font.getlength(sample) / len(sample)
+        return max(10, int(usable_w / avg_char_w))
+    except Exception:
+        return max(20, int(usable_w / (font_size * 0.6)))
 
-    Uses line-count estimation to avoid over-filling a page.
-    The actual pixel-accurate wrap is done at render time; this is a
-    conservative pre-split so that render_text_page() never overflows.
-    """
+
+def _paginate_paragraphs(paragraphs: list[str]) -> list[list[str]]:
+    """Split a flat list of paragraphs into display-page-sized chunks."""
+    import math
+
     font_size = config.get("reader", "font_size", 20)
     line_spacing = config.get("reader", "line_spacing", 1.4)
     margin_top = config.get("reader", "margin_top", 25)
@@ -137,24 +142,20 @@ def _paginate_paragraphs(paragraphs: list[str]) -> list[list[str]]:
     usable_h = config.DISPLAY_HEIGHT - margin_top - margin_bottom
     line_h = int(font_size * line_spacing)
     lines_per_page = max(1, usable_h // line_h)
-
-    # Rough chars per line at display width
     usable_w = config.DISPLAY_WIDTH - 2 * margin_x
-    # ~0.55 * font_size px per char average for serif fonts
-    chars_per_line = max(20, int(usable_w / (font_size * 0.55)))
+
+    chars_per_line = _measure_chars_per_line(font_size, usable_w)
 
     pages: list[list[str]] = []
     current_page: list[str] = []
     current_lines = 0
 
     for para in paragraphs:
-        if not para:
-            para_lines = 1  # blank separator
+        if not para.strip():
+            para_lines = 1
         else:
-            # Estimate wrapped line count
-            import math
             para_lines = max(1, math.ceil(len(para) / chars_per_line))
-            para_lines += 1  # +1 for paragraph gap
+            para_lines += 1  # paragraph gap row
 
         if current_lines + para_lines > lines_per_page and current_page:
             pages.append(current_page)

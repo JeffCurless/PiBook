@@ -15,7 +15,8 @@ log = logging.getLogger(__name__)
 
 
 def _cache_path(book_id: int, page_index: int, font_size: int) -> Path:
-    key = f"{book_id}_{page_index}_{font_size}"
+    key = (f"{book_id}_{page_index}_{font_size}"
+           f"_{config.DISPLAY_WIDTH}x{config.DISPLAY_HEIGHT}")
     h = hashlib.md5(key.encode()).hexdigest()[:12]
     return config.CACHE_DIR / f"{h}.png"
 

@@ -98,13 +98,17 @@ def render_text_page(
     for para in paragraphs:
         if y + line_h > H - mb:
             break
+        if not para.strip():
+            y += int(line_h * 0.5)
+            continue
         lines = _wrap_text(para, body_font, text_w)
+        # Don't start a paragraph that won't fit completely — prevents cut-off sentences
+        if y + line_h * len(lines) > H - mb:
+            break
         for line in lines:
-            if y + line_h > H - mb:
-                break
             draw.text((mx, y), line, font=body_font, fill=BLACK)
             y += line_h
-        y += int(line_h * 0.4)  # paragraph gap
+        y += int(line_h * 0.2)  # paragraph gap
 
     _draw_status_bar(draw, W, H, title, page_num, total_pages, status_font)
     return img
@@ -129,7 +133,7 @@ def render_image_page(
     scale = min(W / src_w, available_h / src_h)
     new_w = int(src_w * scale)
     new_h = int(src_h * scale)
-    scaled = page_image.convert("RGB").resize((new_w, new_h), Image.LANCZOS)
+    scaled = page_image.convert("L").convert("RGB").resize((new_w, new_h), Image.LANCZOS)
 
     # Center horizontally, top-align vertically
     x = (W - new_w) // 2

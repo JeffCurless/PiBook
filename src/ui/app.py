@@ -124,6 +124,12 @@ class App:
                 self._refresh_display()
 
     def _handle_next(self) -> None:
+        if self._state == State.HOME:
+            last = library_db.get_last_read_book()
+            if last:
+                self._open_book(last["id"])
+            return
+
         if self._state == State.LIBRARY:
             if self._lib_cursor < len(self._books) - 1:
                 self._lib_cursor += 1
@@ -285,11 +291,16 @@ class App:
     # ------------------------------------------------------------------ display
 
     def _refresh_display(self) -> None:
-        """Render the current state and push to the display."""
+        """Render current state and queue it for display.
+
+        Rendering (PIL) happens here under the lock — it's fast (milliseconds).
+        The slow hardware update runs on the display thread so the lock is
+        released immediately and button presses are never blocked.
+        """
         try:
             img = self._render_current_state()
             if img:
-                inky_driver.show(img)
+                inky_driver.async_show(img)
         except Exception as e:
             log.error("Display refresh error: %s", e)
 
