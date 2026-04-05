@@ -139,3 +139,86 @@ The renderer refused to start drawing a paragraph unless the entire paragraph fi
 - Paginator (`_paginate_paragraphs()`) restructured to use a `deque`. When a paragraph overflows the current page, it is split: the fitting portion is added to the current page, and the remainder is `appendleft`'d back onto the queue to become the first content of the next page. This handles arbitrarily long paragraphs without special-casing.
 - Renderer's "skip whole paragraph" guard replaced with a per-line boundary check — lines are drawn until the page edge is reached, preventing any pixel overflow while drawing all content the paginator allocated to the page.
 - EPUB `h1`/`h2` headings now always begin a fresh page (matching printed book conventions).
+
+---
+
+### [009] Status bar text unreadable
+
+**Severity:** Low — cosmetic but affects usability
+**Affects:** `src/display/renderer.py`
+**Status:** Fixed
+
+**Description:**
+The status bar at the bottom of every reader page used 11pt `DARK_GRAY (80,80,80)` text. At normal reading distance on the ePaper panel the title and page number were too small and too low-contrast to read comfortably.
+
+**Resolution:**
+- Status bar font size increased from 11pt to 15pt.
+- Text color changed from `DARK_GRAY` to `BLACK (0,0,0)`.
+- `STATUS_H` constant increased from 18 to 22px to give the larger text sufficient vertical room.
+
+---
+
+### [010] Auto-sleep locked device when POWER button not wired
+
+**Severity:** High — device became unresponsive with no recovery path
+**Affects:** `config/settings.yaml`
+**Status:** Fixed
+
+**Description:**
+The default `sleep_timeout` was 300 seconds. During early hardware bring-up the POWER button (GPIO 26) was not yet wired. After 5 minutes of inactivity the application entered `State.SLEEP` with no way to wake it — the only recovery was a hard power cycle.
+
+**Resolution:**
+- Default changed to `sleep_timeout: 0` (disabled) in `config/settings.yaml`.
+- The sleep watchdog already short-circuits on `sleep_timeout <= 0`; no code change was needed.
+- Set to a non-zero value once the POWER button is physically connected.
+
+---
+
+### [011] Home screen lacked visual identity
+
+**Severity:** Low — cosmetic / UX
+**Affects:** `src/display/renderer.py`
+**Status:** Fixed
+
+**Description:**
+The home screen displayed only a plain text "PiBook" heading, a separator line, and button hints on a white background — no visual branding or imagery.
+
+**Resolution:**
+- `render_home_screen()` now loads `pibook.jpg` from the project root directory.
+- The image is scaled to the full display width (480px, aspect ratio preserved) and the top 580px are pasted into the upper 72% of the 480×800 canvas.
+- The lower 220px form a "text strip" below a `DARK_GRAY` separator line containing the continue-reading hint, button guide, and WiFi URL — all rendered in `BLACK`.
+- If `pibook.jpg` is missing the function renders normally with a white background in the image area.
+
+---
+
+### [012] Image preparation delayed hardware update start
+
+**Severity:** Low — added unnecessary latency before ePaper refresh
+**Affects:** `src/display/inky_driver.py`
+**Status:** Fixed
+
+**Description:**
+RGB mode conversion, −90° rotation, and resize ran inside the `display` worker thread immediately before `_display.set_image()`. This added 10–50ms of work that blocked the 27-second hardware update from starting, and was performed serially rather than in parallel with other activity.
+
+**Resolution:**
+- Extracted `_prepare_image()` helper containing the conversion, rotation, and resize steps.
+- `async_show()` now calls `_prepare_image()` on the calling thread (while the previous display update is still running on the worker thread), then enqueues the fully prepared image.
+- The display worker calls `_display.set_image()` and `_display.show()` directly with no preprocessing overhead.
+- Direct callers of `show()` (sleep screen, `clear()`) continue to call `_prepare_image()` inside `show()` unchanged.
+
+---
+
+### [013] Per-book font size not remembered between sessions
+
+**Severity:** Medium — users had to re-select preferred font size every time a book was opened
+**Affects:** `src/storage/library_db.py`, `src/ui/app.py`
+**Status:** Fixed
+
+**Description:**
+Font size was a single global runtime value (`App._font_size`). When a book was closed and reopened — or after a restart — it always paginated at the config default (16pt) regardless of what size had been selected for that book. Users who preferred larger text had to cycle through font sizes again on every session.
+
+**Resolution:**
+- Added `font_size INTEGER NOT NULL DEFAULT 0` column to the `reading_state` table, auto-migrated via `ALTER TABLE` in `library_db.init()` on first startup after the update.
+- `save_reading_state()` now accepts and persists the current `font_size` alongside `page_index`.
+- `_open_book()` reads the saved `font_size` and, if non-zero and different from the current setting, calls `config.set("reader", "font_size", saved_size)` and re-paginates the book before displaying.
+- Each book can be read at a different size; the preference is remembered indefinitely and survives restarts.
