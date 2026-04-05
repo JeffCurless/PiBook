@@ -18,8 +18,18 @@ import config
 
 log = logging.getLogger(__name__)
 
-# Sentinel inserted before chapter headings to force a page break in the paginator
+# Sentinel to force a page break at this position (used before major headings)
 _PAGE_BREAK = "\x00PAGEBREAK\x00"
+
+# Heading sentinels — prefix appended to heading text so both the paginator and
+# the renderer know to use a bold, larger font for that paragraph.
+_H1 = "\x00H1\x00"
+_H2 = "\x00H2\x00"
+_H3 = "\x00H3\x00"
+_H4 = "\x00H4\x00"
+_HEADING_TAGS = {"h1": _H1, "h2": _H2, "h3": _H3, "h4": _H4}
+# Font-size delta (points) per heading level — must match renderer._HEADING_DELTAS
+_HEADING_DELTAS = {_H1: 8, _H2: 5, _H3: 3, _H4: 1}
 
 
 class EPUBReader(BookReader):
@@ -114,19 +124,21 @@ class EPUBReader(BookReader):
                     if elem.name in ("h1", "h2"):
                         # Major headings (chapter titles) start a fresh page
                         all_paragraphs.append(_PAGE_BREAK)
+                        all_paragraphs.append(_HEADING_TAGS[elem.name] + text)
                     elif elem.name in ("h3", "h4"):
-                        # Minor headings just get visual breathing room
-                        all_paragraphs.append("")
-                    all_paragraphs.append(text)
+                        # Minor headings rendered bold — no page break but visually distinct
+                        all_paragraphs.append(_HEADING_TAGS[elem.name] + text)
+                    else:
+                        all_paragraphs.append(text)
 
         return _paginate_paragraphs(all_paragraphs)
 
 
-def _load_metrics_font(font_size: int) -> "ImageFont.FreeTypeFont | None":
-    """Load the serif font at font_size for line-count measurement, or None on failure."""
+def _load_metrics_font(font_size: int, family: str = "serif") -> "ImageFont.FreeTypeFont | None":
+    """Load a font at font_size for line-count measurement, or None on failure."""
     try:
         from PIL import ImageFont
-        return ImageFont.truetype(config.resolve_font("serif"), font_size)
+        return ImageFont.truetype(config.resolve_font(family), font_size)
     except Exception:
         return None
 
@@ -217,6 +229,7 @@ def _paginate_paragraphs(paragraphs: list[str]) -> list[list[str]]:
     that the page boundaries here match what the renderer actually draws.
     """
     font_size = config.get("reader", "font_size", 20)
+    font_family = config.get("reader", "font_family", "serif")
     line_spacing = config.get("reader", "line_spacing", 1.4)
     margin_top = config.get("reader", "margin_top", 25)
     margin_bottom = config.get("reader", "margin_bottom", 40)
@@ -228,13 +241,13 @@ def _paginate_paragraphs(paragraphs: list[str]) -> list[list[str]]:
     gap_h = int(line_h * 0.2)    # matches renderer paragraph gap
     blank_h = int(line_h * 0.5)  # matches renderer blank-paragraph gap
 
-    font = _load_metrics_font(font_size)
+    font = _load_metrics_font(font_size, font_family)
 
     log.debug(
-        "PAGINATOR: display=%dx%d font=%dpt line_h=%d usable=%dx%d "
+        "PAGINATOR: display=%dx%d font=%dpt family=%s line_h=%d usable=%dx%d "
         "gap_h=%d blank_h=%d font_loaded=%s",
         config.DISPLAY_WIDTH, config.DISPLAY_HEIGHT,
-        font_size, line_h, usable_w, usable_h,
+        font_size, font_family, line_h, usable_w, usable_h,
         gap_h, blank_h, font is not None,
     )
 
@@ -247,7 +260,17 @@ def _paginate_paragraphs(paragraphs: list[str]) -> list[list[str]]:
     current_h = 0  # tracked in pixels
 
     while queue:
-        para = queue.popleft()
+        original = queue.popleft()
+
+        # Detect heading sentinel (all sentinels start with NUL byte)
+        heading_delta = None
+        para = original
+        if original and original[0] == "\x00":
+            for sentinel, delta in _HEADING_DELTAS.items():
+                if original.startswith(sentinel):
+                    para = original[len(sentinel):]
+                    heading_delta = delta
+                    break
 
         if para == _PAGE_BREAK:
             if current_page:
@@ -260,7 +283,12 @@ def _paginate_paragraphs(paragraphs: list[str]) -> list[list[str]]:
             para_h = blank_h
         elif font is not None:
             n_lines = _count_wrapped_lines(para, font, usable_w, word_cache)
-            para_h = n_lines * line_h + gap_h
+            if heading_delta is not None:
+                h_size = font_size + heading_delta
+                h_line_h = int(h_size * line_spacing)
+                para_h = n_lines * h_line_h + gap_h
+            else:
+                para_h = n_lines * line_h + gap_h
         else:
             import math
             avg_char_w = font_size * 0.6
@@ -272,8 +300,14 @@ def _paginate_paragraphs(paragraphs: list[str]) -> list[list[str]]:
 
         if fits or not current_page:
             # Fits on current page (or page is empty — must take it regardless)
-            current_page.append(para)
+            current_page.append(original)  # preserve sentinel prefix for renderer
             current_h += para_h
+        elif heading_delta is not None:
+            # Don't split headings across pages — flush and retry on fresh page
+            pages.append(current_page)
+            current_page = []
+            current_h = 0
+            queue.appendleft(original)  # push back with sentinel intact
         elif font is not None and para.strip():
             # Doesn't fit — split: fill remaining lines on this page, rest on next
             remaining_h = usable_h - current_h
@@ -292,11 +326,11 @@ def _paginate_paragraphs(paragraphs: list[str]) -> list[list[str]]:
                 pages.append(current_page)
                 current_page = []
                 current_h = 0
-                queue.appendleft(para)
+                queue.appendleft(original)
         else:
             # Blank paragraph overflow or no font — flush and carry over
             pages.append(current_page)
-            current_page = [para]
+            current_page = [original]
             current_h = para_h
 
     if current_page:

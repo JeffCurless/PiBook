@@ -30,12 +30,39 @@ SYSTEM_FONTS_SANS = [
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
 ]
 
+SYSTEM_FONTS_BOLD = [
+    "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf",
+    "/usr/share/fonts/truetype/liberation2/LiberationSerif-Bold.ttf",
+    "/usr/share/fonts/truetype/freefont/FreeSerifBold.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf",
+]
+
+SYSTEM_FONTS_SANS_BOLD = [
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    "/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf",
+    "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+]
+
+
+# User preference overrides — written at runtime, overlay settings.yaml on startup
+PREFS_PATH = Path(os.path.expanduser("~/.pibook/prefs.yaml"))
+
 
 def _load_settings():
+    base: dict = {}
     if CONFIG_FILE.exists():
         with open(CONFIG_FILE) as f:
-            return yaml.safe_load(f)
-    return {}
+            base = yaml.safe_load(f) or {}
+    # User prefs overlay the base config (persisted across restarts)
+    if PREFS_PATH.exists():
+        with open(PREFS_PATH) as f:
+            prefs = yaml.safe_load(f) or {}
+        for section, values in prefs.items():
+            if section not in base:
+                base[section] = {}
+            base[section].update(values)
+    return base
 
 
 _settings = _load_settings()
@@ -45,18 +72,32 @@ def get(section: str, key: str, default=None):
     return _settings.get(section, {}).get(key, default)
 
 
-def set(section: str, key: str, value) -> None:
-    """Update an in-memory setting (does not persist to disk)."""
+def set(section: str, key: str, value, persist: bool = False) -> None:
+    """Update a setting in memory; write to prefs.yaml if persist=True."""
     if section not in _settings:
         _settings[section] = {}
     _settings[section][key] = value
+    if persist:
+        PREFS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        prefs: dict = {}
+        if PREFS_PATH.exists():
+            with open(PREFS_PATH) as f:
+                prefs = yaml.safe_load(f) or {}
+        if section not in prefs:
+            prefs[section] = {}
+        prefs[section][key] = value
+        with open(PREFS_PATH, "w") as f:
+            yaml.dump(prefs, f, default_flow_style=False)
 
 
-def resolve_font(family: str = "serif") -> str:
-    """Return path to a usable font file."""
-    candidates = SYSTEM_FONTS if family == "serif" else SYSTEM_FONTS_SANS
-    # Check bundled fonts first
-    bundled = FONT_SERIF if family == "serif" else FONT_SANS
+def resolve_font(family: str = "serif", bold: bool = False) -> str:
+    """Return path to a usable font file for the given family and weight."""
+    if bold:
+        candidates = SYSTEM_FONTS_BOLD if family == "serif" else SYSTEM_FONTS_SANS_BOLD
+        bundled = FONT_SERIF_BOLD if family == "serif" else FONT_SANS_BOLD
+    else:
+        candidates = SYSTEM_FONTS if family == "serif" else SYSTEM_FONTS_SANS
+        bundled = FONT_SERIF if family == "serif" else FONT_SANS
     if bundled.exists():
         return str(bundled)
     for path in candidates:

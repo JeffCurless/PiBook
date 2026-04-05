@@ -14,16 +14,16 @@ import config
 log = logging.getLogger(__name__)
 
 
-def _cache_path(book_id: int, page_index: int, font_size: int) -> Path:
-    key = (f"{book_id}_{page_index}_{font_size}"
+def _cache_path(book_id: int, page_index: int, font_size: int, font_family: str) -> Path:
+    key = (f"{book_id}_{page_index}_{font_size}_{font_family}"
            f"_{config.DISPLAY_WIDTH}x{config.DISPLAY_HEIGHT}")
     h = hashlib.md5(key.encode()).hexdigest()[:12]
     # Prefix with book_id so invalidate_book() can glob all entries for a book
     return config.CACHE_DIR / f"{book_id}_{h}.png"
 
 
-def get(book_id: int, page_index: int, font_size: int) -> "Image.Image | None":
-    path = _cache_path(book_id, page_index, font_size)
+def get(book_id: int, page_index: int, font_size: int, font_family: str) -> "Image.Image | None":
+    path = _cache_path(book_id, page_index, font_size, font_family)
     if path.exists():
         try:
             return Image.open(path)
@@ -33,9 +33,9 @@ def get(book_id: int, page_index: int, font_size: int) -> "Image.Image | None":
     return None
 
 
-def put(book_id: int, page_index: int, font_size: int, image: Image.Image) -> None:
+def put(book_id: int, page_index: int, font_size: int, font_family: str, image: Image.Image) -> None:
     config.CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    path = _cache_path(book_id, page_index, font_size)
+    path = _cache_path(book_id, page_index, font_size, font_family)
     try:
         image.save(str(path), "PNG")
     except Exception as e:

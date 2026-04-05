@@ -24,9 +24,14 @@ PROGRESS_BAR_H = 6
 STATUS_H = 22   # height of the status line at bottom
 
 
+# Heading sentinel prefixes emitted by epub_reader._build_pages().
+# Font-size delta (points above body size) for each heading level.
+_HEADING_DELTAS = {"\x00H1\x00": 8, "\x00H2\x00": 5, "\x00H3\x00": 3, "\x00H4\x00": 1}
+
+
 def _load_font(size: int, family: str = "serif", bold: bool = False) -> ImageFont.FreeTypeFont:
     try:
-        path = config.resolve_font(family)
+        path = config.resolve_font(family, bold=bold)
         return ImageFont.truetype(path, size)
     except Exception as e:
         log.warning("TrueType font unavailable (%s), using default.", e)
@@ -110,7 +115,39 @@ def render_text_page(
     paras_drawn = 0
     lines_drawn = 0
     paras_clipped = 0
+    _hfont_cache: dict = {}  # heading font objects, keyed by pt size (loaded lazily)
+
     for para in paragraphs:
+        # Detect and strip heading sentinel (all sentinels begin with NUL)
+        heading_delta = None
+        if para and para[0] == "\x00":
+            for sentinel, delta in _HEADING_DELTAS.items():
+                if para.startswith(sentinel):
+                    para = para[len(sentinel):]
+                    heading_delta = delta
+                    break
+
+        if heading_delta is not None:
+            h_size = font_size + heading_delta
+            h_line_h = int(h_size * line_spacing)
+            if y + h_line_h > H - mb:
+                break
+            h_font = _hfont_cache.get(h_size)
+            if h_font is None:
+                h_font = _load_font(h_size, font_family, bold=True)
+                _hfont_cache[h_size] = h_font
+            lines = _wrap_text(para, h_font, text_w)
+            for line in lines:
+                if y + h_line_h > H - mb:
+                    paras_clipped += 1
+                    break
+                draw.text((mx, y), line, font=h_font, fill=BLACK)
+                y += h_line_h
+                lines_drawn += 1
+            y += int(h_line_h * 0.3)  # slightly wider gap after heading
+            paras_drawn += 1
+            continue
+
         if y + line_h > H - mb:
             break
         if not para.strip():
@@ -281,6 +318,75 @@ def render_home_screen(
         draw.text((W - tw - 12, sep_y + 30), usb_text, font=hint_font, fill=BLACK)
 
     return canvas
+
+
+_PREVIEW_HEADING = "PiBook"
+_PREVIEW_BODY = [
+    "A full-featured, open source eReader built on a Raspberry Pi Zero 2 W and a Pimoroni Inky Impression 7.3\u201d ePaper display. Designed as a community alternative to proprietary devices like the Kindle \u2014 hackable, extensible, and free.",
+    "A comfortable font makes long reading sessions effortless. Choose the size and family that works best for your eyes.",
+]
+FONT_SIZES = [16, 18, 20, 22, 24, 28]
+
+
+def render_font_preview(font_size: int, font_family: str) -> Image.Image:
+    """Render a font preview screen showing sample text in the given font settings.
+
+    PREV/NEXT cycles font size, SELECT cycles family, BACK applies and returns
+    to Settings.
+    """
+    W = config.DISPLAY_WIDTH
+    H = config.DISPLAY_HEIGHT
+    mx = config.get("reader", "margin_x", 30)
+    line_spacing = config.get("reader", "line_spacing", 1.4)
+
+    img = Image.new("RGB", (W, H), WHITE)
+    draw = ImageDraw.Draw(img)
+
+    ui_font = _load_font(15, "sans")
+    hint_font = _load_font(13, "sans")
+    body_font = _load_font(font_size, font_family)
+    heading_font = _load_font(font_size + 5, font_family, bold=True)
+
+    # ── Header bar ─────────────────────────────────────────────────────────
+    header_h = 28
+    draw.rectangle([0, 0, W, header_h], fill=BLACK)
+    draw.text((16, 6), "Font Preview", font=ui_font, fill=WHITE)
+    label = f"{font_size}pt \u2022 {font_family.title()}"
+    lw = ui_font.getlength(label)
+    draw.text((W - lw - 16, 6), label, font=ui_font, fill=WHITE)
+
+    # ── Navigation hints ────────────────────────────────────────────────────
+    hint_y = header_h + 5
+    hints = "PREV: smaller   NEXT: larger   SELECT: serif/sans   BACK: apply"
+    draw.text((mx, hint_y), hints, font=hint_font, fill=DARK_GRAY)
+
+    sep_y = hint_y + 18
+    draw.line([0, sep_y, W, sep_y], fill=LIGHT_GRAY, width=1)
+
+    # ── Sample text ─────────────────────────────────────────────────────────
+    text_w = W - 2 * mx
+    line_h = int(font_size * line_spacing)
+    heading_line_h = int((font_size + 5) * line_spacing)
+    y = sep_y + 12
+
+    # Heading (bold)
+    if y + heading_line_h <= H - 10:
+        draw.text((mx, y), _PREVIEW_HEADING, font=heading_font, fill=BLACK)
+        y += heading_line_h + int(line_h * 0.4)
+
+    # Body paragraphs
+    for para in _PREVIEW_BODY:
+        if y + line_h > H - 10:
+            break
+        lines = _wrap_text(para, body_font, text_w)
+        for line in lines:
+            if y + line_h > H - 10:
+                break
+            draw.text((mx, y), line, font=body_font, fill=BLACK)
+            y += line_h
+        y += int(line_h * 0.3)
+
+    return img
 
 
 def _draw_status_bar(
