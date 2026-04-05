@@ -297,7 +297,12 @@ class App:
         self._prev_state = self._state
         self._state = State.SLEEP
         log.info("Entering sleep")
-        img = renderer.render_home_screen()
+        last = library_db.get_last_read_book()
+        img = renderer.render_home_screen(
+            recent_title=last["title"] if last else "",
+            web_ip=self._web_ip,
+            usb_mode=self._usb_mode,
+        )
         inky_driver.async_show(img)
 
     def _wake(self) -> None:
