@@ -65,12 +65,30 @@ async function loadBooks() {
   tbody.innerHTML = '';
   books.forEach(b => {
     const tr = document.createElement('tr');
-    tr.innerHTML = `
-      <td><a href="/api/download/${b.id}">${b.title}</a></td>
-      <td>${b.author}</td>
-      <td>${b.format}</td>
-      <td>${b.total_pages}</td>
-      <td><button class="del" onclick="deleteBook(${b.id},'${b.title}')">Delete</button></td>`;
+
+    const tdTitle = document.createElement('td');
+    const a = document.createElement('a');
+    a.href = '/api/download/' + b.id;
+    a.textContent = b.title;
+    tdTitle.appendChild(a);
+
+    const tdAuthor = document.createElement('td');
+    tdAuthor.textContent = b.author;
+
+    const tdFormat = document.createElement('td');
+    tdFormat.textContent = b.format;
+
+    const tdPages = document.createElement('td');
+    tdPages.textContent = b.total_pages;
+
+    const tdDel = document.createElement('td');
+    const btn = document.createElement('button');
+    btn.className = 'del';
+    btn.textContent = 'Delete';
+    btn.addEventListener('click', () => deleteBook(b.id, b.title));
+    tdDel.appendChild(btn);
+
+    tr.append(tdTitle, tdAuthor, tdFormat, tdPages, tdDel);
     tbody.appendChild(tr);
   });
 }
@@ -92,8 +110,12 @@ async function uploadFiles() {
 
 async function deleteBook(id, title) {
   if (!confirm('Delete "' + title + '"?')) return;
-  await fetch('/api/books/' + id, { method: 'DELETE' });
-  loadBooks();
+  const res = await fetch('/api/books/' + id, { method: 'DELETE' });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    alert('Delete failed: ' + (data.error || res.status));
+  }
+  await loadBooks();
 }
 
 loadBooks();
@@ -172,7 +194,11 @@ def create_app(on_library_changed: Optional[Callable] = None) -> Flask:
 
     @app.route("/api/books/<int:book_id>", methods=["DELETE"])
     def api_delete(book_id: int):
-        ok = library_db.delete_book(book_id)
+        try:
+            ok = library_db.delete_book(book_id)
+        except Exception as e:
+            log.error("Delete book id=%d failed: %s", book_id, e)
+            return jsonify({"error": str(e)}), 500
         if not ok:
             return jsonify({"error": "Not found"}), 404
         if on_library_changed:
