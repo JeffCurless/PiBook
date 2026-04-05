@@ -4,8 +4,8 @@ States:
   HOME → LIBRARY → READER
   HOME → SETTINGS
   READER → LIBRARY (back)
-  Any → SLEEP (power short)
-  SLEEP → prev state (power short)
+  Any → SLEEP (power short, or watchdog if sleep_timeout > 0)
+  SLEEP → prev state (any button press)
   Any → SHUTDOWN (power long)
 """
 
@@ -352,8 +352,8 @@ class App:
         Rendering (PIL) happens here under the lock — it's fast (milliseconds).
         The slow hardware update runs on the display thread so the lock is
         released immediately and button presses are never blocked.
-        After queuing the current page, adjacent pages are pre-rendered in the
-        background so the next NEXT/PREV press is an instant cache hit.
+        After queuing the current page, page N+1 is pre-rendered in the
+        background so the next NEXT press is an instant cache hit.
         """
         try:
             t0 = time.monotonic()
@@ -431,7 +431,7 @@ class App:
         return None
 
     def _start_prerender(self) -> None:
-        """Pre-render pages N+1 and N-1 into the disk cache on a daemon thread.
+        """Pre-render page N+1 into the disk cache on a daemon thread.
 
         Called right after the current page is queued for display, so the 27s
         hardware refresh window is used for rendering rather than wasted.

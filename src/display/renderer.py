@@ -83,7 +83,7 @@ def render_text_page(
         font_family: Override font family from config.
 
     Returns:
-        800×480 RGB PIL Image.
+        480×800 RGB PIL Image (portrait canvas; inky_driver rotates to hardware orientation).
     """
     if font_size is None:
         font_size = config.get("reader", "font_size", 20)

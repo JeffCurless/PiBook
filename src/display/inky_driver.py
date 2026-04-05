@@ -85,9 +85,9 @@ def _prepare_image(image: Image.Image) -> Image.Image:
 def show(image: Image.Image, *, mock_path: str = "/tmp/pibook_screen.png") -> None:
     """Push a PIL Image to the Inky display (blocking).
 
-    Used for direct calls (sleep screen, clear). For normal page display use
-    async_show() which prepares the image on the calling thread and returns
-    immediately.
+    Used for direct calls such as clear(). For all normal display updates
+    (page turns, sleep screen, etc.) use async_show() which prepares the
+    image on the calling thread and returns immediately.
     """
     if _MOCK:
         image.save(mock_path)

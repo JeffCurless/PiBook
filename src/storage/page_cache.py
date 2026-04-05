@@ -42,14 +42,14 @@ def put(book_id: int, page_index: int, font_size: int, image: Image.Image) -> No
 
 
 def invalidate_book(book_id: int) -> None:
-    """Remove all cached pages for a book (e.g., after font size change)."""
-    if not config.CACHE_DIR.exists():
-        return
-    prefix = f"{book_id}_"
-    for f in config.CACHE_DIR.glob("*.png"):
-        # We can't easily reverse the hash, so just clear all if needed.
-        # A simpler approach: store metadata alongside the hash.
-        pass  # Full clear is done by clear_all() if needed
+    """Intended to remove cached pages for a single book.
+
+    Currently not implemented: the cache key is an MD5 hash of
+    (book_id, page_index, font_size, dimensions) so individual book entries
+    cannot be enumerated without a reverse-lookup index. Use clear_all()
+    to purge the entire cache (e.g., after a font size change).
+    """
+    pass
 
 
 def clear_all() -> None:

@@ -2,8 +2,10 @@
 
 Supports: PDF, MOBI, AZW, FB2, CBZ, CBR, XPS.
 
-For text-based formats, text is extracted per page.
-For image-based formats (CBZ, CBR, scanned PDFs), PIL Images are returned.
+For text-based formats, text is extracted from all document pages into a
+flat paragraph list, then paginated into display pages by _paginate_paragraphs.
+For image-based formats (CBZ, CBR, scanned PDFs), PIL Images are returned
+one per document page.
 """
 
 import logging
@@ -160,7 +162,7 @@ class PyMuPDFReader(BookReader):
     def _render_doc_page(self, doc_page_idx: int) -> Image.Image:
         """Render a document page to a PIL Image at display resolution."""
         page = self._doc[doc_page_idx]
-        # Scale so the page fits on 800×480
+        # Scale to fit the logical display canvas (portrait 480×800)
         page_rect = page.rect
         scale_x = config.DISPLAY_WIDTH / page_rect.width
         scale_y = config.DISPLAY_HEIGHT / page_rect.height

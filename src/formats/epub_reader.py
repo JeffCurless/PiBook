@@ -176,7 +176,8 @@ def _count_wrapped_lines(text: str, font, max_width: int, word_cache: dict) -> i
 
     Uses a shared word_cache dict to avoid re-measuring the same words across
     thousands of paragraphs — common words like 'the' only get measured once.
-    This mirrors renderer._wrap_text logic without the O(N²) string rebuilds.
+    Uses the same per-word summation as renderer._wrap_text so wrap points
+    are identical at both stages.
     """
     words = text.split()
     if not words:
