@@ -18,6 +18,9 @@ import config
 
 log = logging.getLogger(__name__)
 
+# Sentinel inserted before chapter headings to force a page break in the paginator
+_PAGE_BREAK = "\x00PAGEBREAK\x00"
+
 
 class EPUBReader(BookReader):
 
@@ -108,31 +111,110 @@ class EPUBReader(BookReader):
             for elem in soup.find_all(["p", "h1", "h2", "h3", "h4", "li", "div"]):
                 text = elem.get_text(separator=" ", strip=True)
                 if text:
-                    # Headings get a blank line before them
-                    if elem.name in ("h1", "h2", "h3", "h4"):
+                    if elem.name in ("h1", "h2"):
+                        # Major headings (chapter titles) start a fresh page
+                        all_paragraphs.append(_PAGE_BREAK)
+                    elif elem.name in ("h3", "h4"):
+                        # Minor headings just get visual breathing room
                         all_paragraphs.append("")
                     all_paragraphs.append(text)
 
         return _paginate_paragraphs(all_paragraphs)
 
 
-def _measure_chars_per_line(font_size: int, usable_w: int) -> int:
-    """Return estimated characters per line using actual font metrics."""
+def _load_metrics_font(font_size: int) -> "ImageFont.FreeTypeFont | None":
+    """Load the serif font at font_size for line-count measurement, or None on failure."""
     try:
         from PIL import ImageFont
-        font = ImageFont.truetype(config.resolve_font("serif"), font_size)
-        # Representative English lowercase + space sample
-        sample = "abcdefghijklmnopqrstuvwxyz abcdefghijklmnopqrstuvwxyz"
-        avg_char_w = font.getlength(sample) / len(sample)
-        return max(10, int(usable_w / avg_char_w))
+        return ImageFont.truetype(config.resolve_font("serif"), font_size)
     except Exception:
-        return max(20, int(usable_w / (font_size * 0.6)))
+        return None
+
+
+def _split_paragraph(text: str, font, max_width: int, max_lines: int, word_cache: dict) -> tuple[str, str]:
+    """Split text after at most max_lines of word-wrapped content.
+
+    Returns (first_part, remainder).  If all text fits within max_lines the
+    remainder is an empty string.  Uses the same word_cache as the other
+    helpers so no extra font measurements are needed.
+    """
+    words = text.split()
+    if not words:
+        return ("", "")
+
+    space_w = word_cache.get("\x00space\x00")
+    if space_w is None:
+        space_w = font.getlength(" ")
+        word_cache["\x00space\x00"] = space_w
+
+    completed_lines = 0
+    current_w = 0.0
+    started = False
+
+    for i, word in enumerate(words):
+        w = word_cache.get(word)
+        if w is None:
+            w = font.getlength(word)
+            word_cache[word] = w
+
+        if not started:
+            current_w = w
+            started = True
+        elif current_w + space_w + w <= max_width:
+            current_w += space_w + w
+        else:
+            completed_lines += 1
+            if completed_lines >= max_lines:
+                return (" ".join(words[:i]), " ".join(words[i:]))
+            current_w = w
+
+    return (text, "")  # everything fits
+
+
+def _count_wrapped_lines(text: str, font, max_width: int, word_cache: dict) -> int:
+    """Count how many display lines text occupies after word-wrapping.
+
+    Uses a shared word_cache dict to avoid re-measuring the same words across
+    thousands of paragraphs — common words like 'the' only get measured once.
+    This mirrors renderer._wrap_text logic without the O(N²) string rebuilds.
+    """
+    words = text.split()
+    if not words:
+        return 1
+
+    space_w = word_cache.get("\x00space\x00")
+    if space_w is None:
+        space_w = font.getlength(" ")
+        word_cache["\x00space\x00"] = space_w
+
+    lines = 0
+    current_w = 0.0
+    started = False
+
+    for word in words:
+        w = word_cache.get(word)
+        if w is None:
+            w = font.getlength(word)
+            word_cache[word] = w
+        if not started:
+            current_w = w
+            started = True
+        elif current_w + space_w + w <= max_width:
+            current_w += space_w + w
+        else:
+            lines += 1
+            current_w = w
+
+    lines += 1  # final line
+    return max(1, lines)
 
 
 def _paginate_paragraphs(paragraphs: list[str]) -> list[list[str]]:
-    """Split a flat list of paragraphs into display-page-sized chunks."""
-    import math
+    """Split a flat list of paragraphs into display-page-sized chunks.
 
+    Uses pixel-accurate word-wrap (same algorithm as renderer._wrap_text) so
+    that the page boundaries here match what the renderer actually draws.
+    """
     font_size = config.get("reader", "font_size", 20)
     line_spacing = config.get("reader", "line_spacing", 1.4)
     margin_top = config.get("reader", "margin_top", 25)
@@ -140,30 +222,81 @@ def _paginate_paragraphs(paragraphs: list[str]) -> list[list[str]]:
     margin_x = config.get("reader", "margin_x", 30)
 
     usable_h = config.DISPLAY_HEIGHT - margin_top - margin_bottom
-    line_h = int(font_size * line_spacing)
-    lines_per_page = max(1, usable_h // line_h)
     usable_w = config.DISPLAY_WIDTH - 2 * margin_x
+    line_h = int(font_size * line_spacing)
+    gap_h = int(line_h * 0.2)    # matches renderer paragraph gap
+    blank_h = int(line_h * 0.5)  # matches renderer blank-paragraph gap
 
-    chars_per_line = _measure_chars_per_line(font_size, usable_w)
+    font = _load_metrics_font(font_size)
 
+    log.debug(
+        "PAGINATOR: display=%dx%d font=%dpt line_h=%d usable=%dx%d "
+        "gap_h=%d blank_h=%d font_loaded=%s",
+        config.DISPLAY_WIDTH, config.DISPLAY_HEIGHT,
+        font_size, line_h, usable_w, usable_h,
+        gap_h, blank_h, font is not None,
+    )
+
+    word_cache: dict = {}  # shared across all paragraphs — avoids re-measuring repeated words
+
+    from collections import deque
+    queue: deque[str] = deque(paragraphs)
     pages: list[list[str]] = []
     current_page: list[str] = []
-    current_lines = 0
+    current_h = 0  # tracked in pixels
 
-    for para in paragraphs:
+    while queue:
+        para = queue.popleft()
+
+        if para == _PAGE_BREAK:
+            if current_page:
+                pages.append(current_page)
+                current_page = []
+                current_h = 0
+            continue
+
         if not para.strip():
-            para_lines = 1
+            para_h = blank_h
+        elif font is not None:
+            n_lines = _count_wrapped_lines(para, font, usable_w, word_cache)
+            para_h = n_lines * line_h + gap_h
         else:
-            para_lines = max(1, math.ceil(len(para) / chars_per_line))
-            para_lines += 1  # paragraph gap row
+            import math
+            avg_char_w = font_size * 0.6
+            chars_per_line = max(10, int(usable_w / avg_char_w))
+            n_lines = max(1, math.ceil(len(para) / chars_per_line))
+            para_h = n_lines * line_h + gap_h
 
-        if current_lines + para_lines > lines_per_page and current_page:
+        fits = current_h + para_h <= usable_h
+
+        if fits or not current_page:
+            # Fits on current page (or page is empty — must take it regardless)
+            current_page.append(para)
+            current_h += para_h
+        elif font is not None and para.strip():
+            # Doesn't fit — split: fill remaining lines on this page, rest on next
+            remaining_h = usable_h - current_h
+            lines_fit = max(0, (remaining_h - gap_h) // line_h)
+            if lines_fit > 0:
+                first, rest = _split_paragraph(para, font, usable_w, lines_fit, word_cache)
+                if first:
+                    current_page.append(first)
+                pages.append(current_page)
+                current_page = []
+                current_h = 0
+                if rest:
+                    queue.appendleft(rest)  # re-process remainder at top of next page
+            else:
+                # No room for even one line — flush and retry on fresh page
+                pages.append(current_page)
+                current_page = []
+                current_h = 0
+                queue.appendleft(para)
+        else:
+            # Blank paragraph overflow or no font — flush and carry over
             pages.append(current_page)
-            current_page = []
-            current_lines = 0
-
-        current_page.append(para)
-        current_lines += para_lines
+            current_page = [para]
+            current_h = para_h
 
     if current_page:
         pages.append(current_page)

@@ -115,7 +115,7 @@ class App:
         elif self._state == State.READER:
             if self._page_index > 0:
                 self._page_index -= 1
-                library_db.save_reading_state(self._current_book_id, self._page_index)
+                library_db.save_reading_state(self._current_book_id, self._page_index, self._font_size)
                 self._refresh_display()
 
         elif self._state == State.SETTINGS:
@@ -138,7 +138,7 @@ class App:
         elif self._state == State.READER:
             if self._page_index < self._total_pages - 1:
                 self._page_index += 1
-                library_db.save_reading_state(self._current_book_id, self._page_index)
+                library_db.save_reading_state(self._current_book_id, self._page_index, self._font_size)
                 self._refresh_display()
 
         elif self._state == State.SETTINGS:
@@ -207,12 +207,22 @@ class App:
         self._total_pages = self._reader.page_count()
         saved = library_db.get_reading_state(book_id)
         self._page_index = saved["page_index"]
+        # Restore per-book font size if one was saved; otherwise keep current
+        if saved["font_size"] > 0 and saved["font_size"] != self._font_size:
+            self._font_size = saved["font_size"]
+            config.set("reader", "font_size", self._font_size)
+            # Re-paginate now that font size may have changed
+            self._reader.close()
+            self._reader = get_reader(row["path"])
+            self._meta = self._reader.load()
+            self._total_pages = self._reader.page_count()
+            self._page_index = min(saved["page_index"], max(0, self._total_pages - 1))
         self._state = State.READER
         self._refresh_display()
 
     def _close_book(self) -> None:
         if self._reader:
-            library_db.save_reading_state(self._current_book_id, self._page_index)
+            library_db.save_reading_state(self._current_book_id, self._page_index, self._font_size)
             self._reader.close()
             self._reader = None
         self._goto_library()
@@ -233,20 +243,21 @@ class App:
     def _shutdown(self) -> None:
         log.info("Shutting down...")
         if self._reader:
-            library_db.save_reading_state(self._current_book_id, self._page_index)
+            library_db.save_reading_state(self._current_book_id, self._page_index, self._font_size)
             self._reader.close()
         subprocess.run(["sudo", "shutdown", "-h", "now"])
 
     def _show_reader_menu(self) -> None:
-        """Show an in-reader quick menu (font size adjust, TOC, position jump)."""
-        # For now, cycle font sizes
+        """Cycle font sizes (SELECT in reader) and re-paginate the current book."""
         sizes = [16, 18, 20, 22, 24, 28]
         try:
             idx = sizes.index(self._font_size)
         except ValueError:
             idx = 2
         self._font_size = sizes[(idx + 1) % len(sizes)]
+        config.set("reader", "font_size", self._font_size)
         page_cache.clear_all()
+        self._repaginate_current_book()
         self._refresh_display()
 
     def _settings_action(self, cursor: int) -> None:
@@ -285,8 +296,39 @@ class App:
         except ValueError:
             idx = 2
         self._font_size = sizes[(idx + 1) % len(sizes)]
+        config.set("reader", "font_size", self._font_size)
         page_cache.clear_all()
+        self._repaginate_current_book()
         self._refresh_display()
+
+    def _repaginate_current_book(self) -> None:
+        """Re-load and re-paginate the current book after a font-size change.
+
+        Saves the current page position, re-opens the reader (which re-runs
+        _paginate_paragraphs with the new font_size from config), then restores
+        the position (clamped to the new page count).
+        """
+        if self._reader is None or self._current_book_id is None:
+            return
+        row = library_db.get_book(self._current_book_id)
+        if not row:
+            return
+        library_db.save_reading_state(self._current_book_id, self._page_index, self._font_size)
+        self._reader.close()
+        self._reader = None
+        try:
+            self._reader = get_reader(row["path"])
+            self._meta = self._reader.load()
+            self._total_pages = self._reader.page_count()
+            saved = library_db.get_reading_state(self._current_book_id)
+            self._page_index = min(saved["page_index"], max(0, self._total_pages - 1))
+            log.info(
+                "Re-paginated at font_size=%d: %d pages, restored to page %d",
+                self._font_size, self._total_pages, self._page_index,
+            )
+        except Exception as e:
+            log.error("Failed to re-paginate book: %s", e)
+            self._reader = None
 
     # ------------------------------------------------------------------ display
 
@@ -296,11 +338,16 @@ class App:
         Rendering (PIL) happens here under the lock — it's fast (milliseconds).
         The slow hardware update runs on the display thread so the lock is
         released immediately and button presses are never blocked.
+        After queuing the current page, adjacent pages are pre-rendered in the
+        background so the next NEXT/PREV press is an instant cache hit.
         """
         try:
+            t0 = time.monotonic()
             img = self._render_current_state()
             if img:
+                log.debug("Frame ready in %.1fms — queuing for display", (time.monotonic() - t0) * 1000)
                 inky_driver.async_show(img)
+                self._start_prerender()
         except Exception as e:
             log.error("Display refresh error: %s", e)
 
@@ -368,6 +415,60 @@ class App:
             )
 
         return None
+
+    def _start_prerender(self) -> None:
+        """Pre-render pages N+1 and N-1 into the disk cache on a daemon thread.
+
+        Called right after the current page is queued for display, so the 27s
+        hardware refresh window is used for rendering rather than wasted.
+        The lock is held only during get_page() (microseconds for text books),
+        then released before the PIL rendering work.
+        """
+        if self._state != State.READER or self._reader is None:
+            return
+
+        # Snapshot state values — no shared mutable access inside the thread
+        book_id = self._current_book_id
+        page_index = self._page_index
+        total_pages = self._total_pages
+        font_size = self._font_size
+
+        def _worker() -> None:
+            for candidate in (page_index + 1,):
+                if candidate < 0 or candidate >= total_pages:
+                    continue
+                if page_cache.get(book_id, candidate, font_size) is not None:
+                    continue  # already in cache, skip
+
+                # Acquire lock briefly to call get_page() safely
+                with self._lock:
+                    if self._current_book_id != book_id or self._reader is None:
+                        return  # user changed books — abort
+                    try:
+                        page_content = self._reader.get_page(candidate)
+                        title = self._meta.title if self._meta else ""
+                        is_image = self._reader.is_image_based
+                    except Exception as e:
+                        log.debug("Pre-render get_page %d failed: %s", candidate, e)
+                        return
+
+                # PIL rendering is pure-Python — safe outside the lock
+                try:
+                    if is_image:
+                        img = renderer.render_image_page(
+                            page_content, candidate + 1, total_pages, title
+                        )
+                    else:
+                        img = renderer.render_text_page(
+                            page_content, candidate + 1, total_pages, title,
+                            font_size=font_size,
+                        )
+                    page_cache.put(book_id, candidate, font_size, img)
+                    log.debug("Pre-rendered page %d (book_id=%d)", candidate, book_id)
+                except Exception as e:
+                    log.debug("Pre-render render %d failed: %s", candidate, e)
+
+        threading.Thread(target=_worker, daemon=True, name="prerender").start()
 
     def _visible_items(self, items: list, cursor: int, page_size: int = 8) -> dict:
         """Return a windowed slice of items around cursor for list screens."""

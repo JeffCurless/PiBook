@@ -95,6 +95,9 @@ def render_text_page(
     line_h = int(font_size * line_spacing)
     y = mt
 
+    paras_drawn = 0
+    lines_drawn = 0
+    paras_clipped = 0
     for para in paragraphs:
         if y + line_h > H - mb:
             break
@@ -102,13 +105,22 @@ def render_text_page(
             y += int(line_h * 0.5)
             continue
         lines = _wrap_text(para, body_font, text_w)
-        # Don't start a paragraph that won't fit completely — prevents cut-off sentences
-        if y + line_h * len(lines) > H - mb:
-            break
         for line in lines:
+            if y + line_h > H - mb:
+                paras_clipped += 1  # rare: rounding made paragraph slightly taller than expected
+                break
             draw.text((mx, y), line, font=body_font, fill=BLACK)
             y += line_h
+            lines_drawn += 1
         y += int(line_h * 0.2)  # paragraph gap
+        paras_drawn += 1
+
+    log.debug(
+        "RENDERER: canvas=%dx%d font=%dpt line_h=%d text_w=%d usable_h=%d "
+        "paras_in=%d paras_drawn=%d paras_clipped=%d lines_drawn=%d y_final=%d",
+        W, H, font_size, line_h, text_w, H - mt - mb,
+        len(paragraphs), paras_drawn, paras_clipped, lines_drawn, y,
+    )
 
     _draw_status_bar(draw, W, H, title, page_num, total_pages, status_font)
     return img

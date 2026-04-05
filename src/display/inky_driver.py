@@ -21,9 +21,17 @@ _show_queue: queue.Queue = queue.Queue(maxsize=1)
 
 
 def _show_worker() -> None:
+    import time
     while True:
         img = _show_queue.get()
-        show(img)
+        # Image is already prepared by async_show() — go straight to hardware
+        log.debug("Display worker starting hardware update (%dx%d).", img.width, img.height)
+        t0 = time.monotonic()
+        log.debug( "calling _display.set_image" )
+        _display.set_image(img)
+        log.debug( "calling _display.show" )
+        _display.show()
+        log.debug("Display worker finished in %.1fs.", time.monotonic() - t0)
 
 
 def _init_display():
@@ -56,44 +64,53 @@ def height() -> int:
     return _display.height
 
 
-def show(image: Image.Image, *, mock_path: str = "/tmp/pibook_screen.png") -> None:
-    """Push a PIL Image to the Inky display.
+def _prepare_image(image: Image.Image) -> Image.Image:
+    """Convert mode, rotate, and resize the image for the hardware.
 
-    Args:
-        image: A PIL Image in any mode; will be converted as needed.
-        mock_path: Where to save the image when running without hardware.
+    Separated from show() so async_show() can do this work on the calling
+    thread (while the display is busy with the previous update) rather than
+    inside the display worker where it would delay the hardware call.
+    """
+    if image.mode != "RGB":
+        image = image.convert("RGB")
+    rotation = config.DISPLAY_ROTATION
+    if rotation:
+        image = image.rotate(rotation, expand=True)
+    target_size = (_display.width, _display.height)
+    if image.size != target_size:
+        image = image.resize(target_size, Image.LANCZOS)
+    return image
+
+
+def show(image: Image.Image, *, mock_path: str = "/tmp/pibook_screen.png") -> None:
+    """Push a PIL Image to the Inky display (blocking).
+
+    Used for direct calls (sleep screen, clear). For normal page display use
+    async_show() which prepares the image on the calling thread and returns
+    immediately.
     """
     if _MOCK:
         image.save(mock_path)
         log.info("Mock display: saved to %s", mock_path)
         return
-
-    # Inky Impression expects RGB or P mode
-    if image.mode != "RGB":
-        image = image.convert("RGB")
-
-    # Apply rotation (portrait mode: render at 480×800, rotate to 800×480 for hardware)
-    rotation = config.DISPLAY_ROTATION
-    if rotation:
-        image = image.rotate(rotation, expand=True)
-
-    # Resize if needed
-    target_size = (_display.width, _display.height)
-    if image.size != target_size:
-        image = image.resize(target_size, Image.LANCZOS)
-
+    image = _prepare_image(image)
     _display.set_image(image)
     _display.show()
     log.debug("Display updated.")
 
 
 def async_show(image: Image.Image) -> None:
-    """Queue an image for display, dropping any pending frame not yet sent.
+    """Prepare and queue an image for display, dropping any unshown pending frame.
 
-    Returns immediately — the hardware update runs on the display thread.
-    Only the most recent frame is shown; intermediate frames are skipped if
-    the display is still busy with the previous update.
+    Preparation (rotation, RGB conversion, resize) happens here on the calling
+    thread — fast, ~10–50 ms — so the display worker can start the 27-second
+    hardware update the instant it dequeues the frame.
     """
+    import time
+    if not _MOCK:
+        t0 = time.monotonic()
+        image = _prepare_image(image)
+        log.debug("Image prepared in %.1fms (now %dx%d).", (time.monotonic() - t0) * 1000, image.width, image.height)
     try:
         _show_queue.get_nowait()  # drop stale pending frame
     except queue.Empty:

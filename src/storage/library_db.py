@@ -25,7 +25,7 @@ def _conn() -> sqlite3.Connection:
 
 
 def init() -> None:
-    """Create tables if they don't exist."""
+    """Create tables if they don't exist, and run any pending migrations."""
     with _conn() as c:
         c.executescript("""
             CREATE TABLE IF NOT EXISTS books (
@@ -44,26 +44,61 @@ def init() -> None:
                 last_read   TEXT    NOT NULL
             );
         """)
+        # Migrations (no-op if column already present)
+        for stmt in (
+            "ALTER TABLE reading_state ADD COLUMN font_size INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE books ADD COLUMN file_sig TEXT NOT NULL DEFAULT ''",
+        ):
+            try:
+                c.execute(stmt)
+            except Exception:
+                pass
+
+
+def _file_sig(path: str) -> str:
+    """Change-detection signature: mtime (nanoseconds) + file size.
+
+    A stat() call takes ~10µs vs ~200ms to fully parse an EPUB, so this lets
+    scan_books() skip unchanged files without reading them at all.
+    Empty string ('') means "not yet computed" — always triggers a parse.
+    """
+    s = os.stat(path)
+    return f"{s.st_mtime_ns}:{s.st_size}"
 
 
 def scan_books() -> int:
-    """Scan BOOKS_DIR for supported files and add new ones to the DB.
+    """Scan BOOKS_DIR for supported files, adding or updating changed ones.
 
+    Files whose mtime+size match the stored signature are skipped entirely.
     Returns the number of newly added books.
     """
     config.BOOKS_DIR.mkdir(parents=True, exist_ok=True)
-    added = 0
+    added = skipped = updated = 0
+
     with _conn() as c:
-        existing = {row["path"] for row in c.execute("SELECT path FROM books")}
+        # Map path → (id, stored_sig) for quick lookup
+        existing: dict[str, tuple[int, str]] = {
+            row["path"]: (row["id"], row["file_sig"])
+            for row in c.execute("SELECT id, path, file_sig FROM books")
+        }
+
         for root, _, files in os.walk(config.BOOKS_DIR):
             for fname in sorted(files):
                 ext = Path(fname).suffix.lower()
                 if ext not in SUPPORTED_EXTENSIONS:
                     continue
                 full_path = str(Path(root) / fname)
+                sig = _file_sig(full_path)
+
                 if full_path in existing:
-                    continue
-                # Quick metadata read
+                    stored_id, stored_sig = existing[full_path]
+                    if stored_sig == sig:
+                        skipped += 1
+                        continue  # file unchanged — skip expensive parse
+                else:
+                    stored_id = None
+
+                # Parse metadata (new file or file has changed)
                 try:
                     reader = get_reader(full_path)
                     meta = reader.load()
@@ -71,18 +106,29 @@ def scan_books() -> int:
                     reader.close()
                 except Exception as e:
                     log.warning("Failed to load %s: %s", full_path, e)
-                    meta_title = Path(fname).stem
-                    meta_author = "Unknown Author"
+                    meta = type("M", (), {
+                        "title": Path(fname).stem,
+                        "author": "Unknown Author",
+                        "format": ext.lstrip("."),
+                    })()
                     total = 0
-                    meta = type("M", (), {"title": meta_title, "author": meta_author, "format": ext.lstrip(".")})()
 
-                c.execute(
-                    "INSERT OR IGNORE INTO books (path, title, author, format, total_pages, added_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?)",
-                    (full_path, meta.title, meta.author, meta.format, total, _now()),
-                )
-                added += 1
-                log.info("Added: %s", meta.title)
+                if stored_id is not None:
+                    c.execute(
+                        "UPDATE books SET title=?, author=?, format=?, total_pages=?, file_sig=? WHERE id=?",
+                        (meta.title, meta.author, meta.format, total, sig, stored_id),
+                    )
+                    updated += 1
+                    log.info("Updated: %s", meta.title)
+                else:
+                    c.execute(
+                        "INSERT OR IGNORE INTO books "
+                        "(path, title, author, format, total_pages, file_sig, added_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (full_path, meta.title, meta.author, meta.format, total, sig, _now()),
+                    )
+                    added += 1
+                    log.info("Added: %s", meta.title)
 
     # Remove records for deleted files
     with _conn() as c:
@@ -91,6 +137,7 @@ def scan_books() -> int:
                 c.execute("DELETE FROM books WHERE id = ?", (row["id"],))
                 log.info("Removed missing book id=%d", row["id"])
 
+    log.info("Library scan complete: %d added, %d updated, %d unchanged", added, updated, skipped)
     return added
 
 
@@ -123,18 +170,21 @@ def delete_book(book_id: int) -> bool:
 def get_reading_state(book_id: int) -> dict:
     with _conn() as c:
         row = c.execute(
-            "SELECT page_index FROM reading_state WHERE book_id = ?", (book_id,)
+            "SELECT page_index, font_size FROM reading_state WHERE book_id = ?", (book_id,)
         ).fetchone()
-        return {"page_index": row["page_index"] if row else 0}
+        if row:
+            return {"page_index": row["page_index"], "font_size": row["font_size"]}
+        return {"page_index": 0, "font_size": 0}
 
 
-def save_reading_state(book_id: int, page_index: int) -> None:
+def save_reading_state(book_id: int, page_index: int, font_size: int = 0) -> None:
     with _conn() as c:
         c.execute(
-            "INSERT INTO reading_state (book_id, page_index, last_read) "
-            "VALUES (?, ?, ?) "
-            "ON CONFLICT(book_id) DO UPDATE SET page_index=excluded.page_index, last_read=excluded.last_read",
-            (book_id, page_index, _now()),
+            "INSERT INTO reading_state (book_id, page_index, font_size, last_read) "
+            "VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(book_id) DO UPDATE SET "
+            "page_index=excluded.page_index, font_size=excluded.font_size, last_read=excluded.last_read",
+            (book_id, page_index, font_size, _now()),
         )
 
 

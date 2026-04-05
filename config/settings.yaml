@@ -33,4 +33,4 @@ transfer:
   usb_image_size_gb: 4
 
 power:
-  sleep_timeout: 300   # Seconds of inactivity before sleep (0 = never)
+  sleep_timeout: 0     # Seconds of inactivity before sleep (0 = never/disabled)

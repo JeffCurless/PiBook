@@ -131,10 +131,15 @@ class PyMuPDFReader(BookReader):
                 if block[6] == 0:  # text block (not image)
                     text = block[4].strip()
                     if text:
-                        for line in text.splitlines():
-                            line = line.strip()
-                            if line:
-                                paragraphs.append(line)
+                        # Join all lines in the block into one paragraph so the
+                        # renderer can word-wrap it properly.  Splitting by line
+                        # was producing one "paragraph" per source line, causing
+                        # every page to be grossly under-filled.
+                        para = " ".join(
+                            line.strip() for line in text.splitlines() if line.strip()
+                        )
+                        if para:
+                            paragraphs.append(para)
         return paragraphs
 
     def _render_doc_page(self, doc_page_idx: int) -> Image.Image:

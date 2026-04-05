@@ -45,6 +45,13 @@ def get(section: str, key: str, default=None):
     return _settings.get(section, {}).get(key, default)
 
 
+def set(section: str, key: str, value) -> None:
+    """Update an in-memory setting (does not persist to disk)."""
+    if section not in _settings:
+        _settings[section] = {}
+    _settings[section][key] = value
+
+
 def resolve_font(family: str = "serif") -> str:
     """Return path to a usable font file."""
     candidates = SYSTEM_FONTS if family == "serif" else SYSTEM_FONTS_SANS
