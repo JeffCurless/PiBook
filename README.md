@@ -440,7 +440,7 @@ Text pagination happens at `load()` time, not at render time, so that `page_coun
 5. When a paragraph would overflow the current page, split it at the exact line boundary that fits using `_split_paragraph()` — the first portion goes on the current page, the remainder is re-queued for the next page (implemented with a `deque` for O(1) re-insertion)
 6. EPUB chapter headings (`h1`, `h2`) always begin a fresh page regardless of available space
 
-**Pixel-accurate measurement:** Both the paginator and the renderer use `font.getlength()` with identical word-wrapping logic, so page boundaries are exact — pages are consistently 95–100% full with no content ever clipped or skipped.
+**Pixel-accurate measurement:** Both the paginator and the renderer use the same word-wrapping algorithm — summing individual word widths (`word_w + space_w`) rather than measuring the full growing line string. This avoids inter-word kerning discrepancies and ensures the renderer wraps lines at exactly the same points the paginator expected. Pages are consistently 95–100% full with no content ever clipped or skipped.
 
 **Paragraph splitting:** Unlike the earlier "all-or-nothing" approach (which pushed entire paragraphs to the next page, leaving gaps), the paginator now fills every page to capacity. A paragraph that spans a page boundary is split mid-text, exactly as in a physical book. The split point is always at a word boundary — never mid-word.
 
@@ -492,7 +492,7 @@ The application is modeled as an explicit finite state machine in `src/ui/app.py
               └──────────┘
 
     From any non-SLEEP state:
-         POWER short ──► SLEEP ──► (previous state) via POWER short
+         POWER short ──► SLEEP ──► (previous state) via any button press
          POWER long  ──► SHUTDOWN
 ```
 
@@ -619,12 +619,14 @@ Up to 8 items are shown at a time. A sliding window keeps the selected item visi
 
 | Button | HOME | LIBRARY | READER | SETTINGS | SLEEP |
 |--------|------|---------|--------|----------|-------|
-| PREV | — | Scroll up | Previous page | Scroll up | — |
-| NEXT | Open last-read book | Scroll down | Next page | Scroll down | — |
-| SELECT | Open library | Open book | Cycle font size | Execute action | — |
-| BACK | Open settings | Return to home | Return to library | Return to home | — |
+| PREV | — | Scroll up | Previous page | Scroll up | Wake |
+| NEXT | Open last-read book | Scroll down | Next page | Scroll down | Wake |
+| SELECT | Open library | Open book | Cycle font size | Execute action | Wake |
+| BACK | Open settings | Return to home | Return to library | Return to home | Wake |
 | POWER (short) | Sleep | Sleep | Sleep | Sleep | Wake |
 | POWER (long) | Shutdown | Shutdown | Shutdown | Shutdown | Shutdown |
+
+**Wake from sleep:** Any button press wakes the device and resumes the previous state. The button's normal action is not performed on the wake press — it is consumed solely to wake.
 
 **Font size cycling** (SELECT in reader or Font Size item in Settings): steps through `[16, 18, 20, 22, 24, 28]` pt. On each change the book is immediately re-paginated at the new size, the page cache is cleared, and the saved font size for that book is updated in the database so it is remembered on next open.
 
@@ -742,10 +744,9 @@ The `stall=0` parameter prevents USB protocol stalls that confuse some host oper
 PiBook has two levels of power management:
 
 **Software sleep** (POWER short press):
-- The application saves state and moves to `State.SLEEP`
-- The display is not updated again (ePaper holds the last image passively)
-- Button polling continues, waiting for a wake signal
-- CPU frequency can optionally be dropped to `powersave` governor
+- The application moves to `State.SLEEP` and queues the home screen to the display asynchronously (non-blocking)
+- Button polling continues — **any button press wakes the device**; the wake press is consumed and does not perform its normal action
+- The Pi CPU remains fully active; this is application-level sleep only, not a hardware suspend
 - A sleep watchdog thread monitors inactivity and triggers sleep automatically after `sleep_timeout` seconds (**default: 0 = disabled**; set to e.g. 300 in `settings.yaml` once the POWER button is wired)
 
 **Full shutdown** (POWER long press ≥ 3 seconds):
@@ -792,7 +793,7 @@ storage:
 transfer:
   web_port: 8080                  # Flask web server port
   usb_image: /data/pibook.img     # USB mass storage image file path
-  usb_image_size_gb: 4            # Image size in gigabytes (set once at setup)
+  # USB image size is fixed at 4 GB by setup.sh and is not runtime-configurable
 
 power:
   sleep_timeout: 0    # Auto-sleep after N seconds of inactivity (0 = disabled)

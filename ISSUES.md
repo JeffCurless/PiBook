@@ -44,8 +44,8 @@ Text pages were consistently half-empty. Two root causes:
 2. The paginator used a char-count estimate (`ceil(len(para) / chars_per_line)`) that significantly overestimated line counts for short paragraphs, causing premature page breaks.
 
 **Resolution:**
-- `pymupdf_reader._extract_all_text()`: lines within a PyMuPDF text block are now joined with a space into a single paragraph string.
-- Paginator replaced char-count estimation with pixel-accurate measurement: `_count_wrapped_lines()` uses `font.getlength()` word-by-word with a shared word-width cache (each unique word is measured only once). This matches the renderer's `_wrap_text()` logic exactly, eliminating page-boundary disagreements.
+- `pymupdf_reader._extract_all_text()`: lines within a PyMuPDF text block are now joined with a space into a single paragraph string. (Cross-block merging for mid-sentence soft breaks was added later in [017].)
+- Paginator replaced char-count estimation with pixel-accurate measurement: `_count_wrapped_lines()` uses `font.getlength()` word-by-word with a shared word-width cache (each unique word is measured only once). The intent was to match the renderer's `_wrap_text()` logic; a remaining algorithm mismatch (full-string vs. per-word measurement) was corrected in [016].
 
 ---
 
@@ -222,3 +222,49 @@ Font size was a single global runtime value (`App._font_size`). When a book was 
 - `save_reading_state()` now accepts and persists the current `font_size` alongside `page_index`.
 - `_open_book()` reads the saved `font_size` and, if non-zero and different from the current setting, calls `config.set("reader", "font_size", saved_size)` and re-paginates the book before displaying.
 - Each book can be read at a different size; the preference is remembered indefinitely and survives restarts.
+
+---
+
+### [015] Sleep blocked main lock and only POWER button could wake
+
+**Severity:** Medium — sleep transition held `App._lock` for ~27 seconds; no recovery path when POWER button not wired
+**Affects:** `src/ui/app.py`
+**Status:** Fixed
+
+**Description:**
+`_sleep()` called `inky_driver.show()` (the blocking synchronous variant), which ran the full ~27-second ePaper hardware refresh while holding no lock but blocking the calling thread. For watchdog-triggered sleep this blocked the watchdog thread for 27s. Additionally, only `on_power_short()` checked for `State.SLEEP` and called `_wake()` — the four navigation buttons did nothing in SLEEP state, making recovery impossible when the POWER button is not yet wired.
+
+**Resolution:**
+- `_sleep()` changed to call `inky_driver.async_show()` — the sleep screen is queued and the method returns immediately.
+- Added `_wake_if_sleeping()` helper: returns `True` and calls `_wake()` if currently in `State.SLEEP`.
+- `on_prev()`, `on_next()`, `on_select()`, and `on_back()` each call `_wake_if_sleeping()` first and return early if it fires, so any button wakes the device without also performing its normal action.
+
+---
+
+### [016] Word-wrap mismatch between renderer and paginator caused orphaned line fragments
+
+**Severity:** Low — occasional short lines like "but it" stranded alone due to different wrap points
+**Affects:** `src/display/renderer.py`
+**Status:** Fixed
+
+**Description:**
+The paginator's `_count_wrapped_lines()` summed individual word widths (`word_w + space_w + next_word_w`), while the renderer's `_wrap_text()` measured the full growing line string via `font.getlength("word1 word2 word3")`. PIL applies inter-word kerning when measuring multi-character strings, so the full-string measurement could be slightly wider than the sum of individual word widths. This caused the renderer to wrap a line one word earlier than the paginator expected, producing short orphaned fragments (e.g., "but it" alone on a line) at paragraph ends.
+
+**Resolution:**
+- `renderer._wrap_text()` rewritten to use the same per-word summation as the paginator: accumulate `current_w += space_w + word_w` and wrap when the next word would exceed `max_width`.
+- Both algorithms now produce identical wrap points for any paragraph, eliminating the discrepancy.
+
+---
+
+### [017] MOBI mid-sentence soft breaks created single-word or short-phrase orphan paragraphs
+
+**Severity:** Low — visible as unnaturally short lines in the middle of flowing text
+**Affects:** `src/formats/pymupdf_reader.py`
+**Status:** Fixed
+
+**Description:**
+PyMuPDF extracts MOBI text as one layout block per physical line from the source document. `_extract_all_text()` joined lines *within* a block into one paragraph string, but treated each block as a separate paragraph. A sentence split by a soft line break in the original MOBI (e.g., "...not repeated, but it" / "had been sufficient...") became two separate paragraphs. The first paragraph word-wrapped so "but it" appeared alone on its final line, then the next paragraph started on a fresh line, making the sentence look broken.
+
+**Resolution:**
+- `_extract_all_text()` now accumulates blocks into a `pending` string, only flushing to `paragraphs` when a block ends with sentence-terminal punctuation (`.!?"'\u2019\u201d\u2026)`).
+- Blocks ending mid-sentence are merged with the following block, producing natural sentence-length paragraphs regardless of how the source MOBI laid out its lines.
