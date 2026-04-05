@@ -2,7 +2,7 @@
 
 States:
   HOME → LIBRARY → READER
-  HOME → SETTINGS
+  HOME → SETTINGS → FONT_PREVIEW
   READER → LIBRARY (back)
   Any → SLEEP (power short, or watchdog if sleep_timeout > 0)
   SLEEP → prev state (any button press)
@@ -30,6 +30,7 @@ class State(Enum):
     LIBRARY = auto()
     READER = auto()
     SETTINGS = auto()
+    FONT_PREVIEW = auto()
     SLEEP = auto()
 
 
@@ -55,7 +56,12 @@ class App:
         # Settings state
         self._settings_cursor = 0
         self._font_size: int = config.get("reader", "font_size", 20)
+        self._font_family: str = config.get("reader", "font_family", "serif")
         self._usb_mode = False
+
+        # Font preview state (independent of applied settings until confirmed)
+        self._preview_font_size: int = self._font_size
+        self._preview_font_family: str = self._font_family
 
         # Transfer
         self._web_ip = ""
@@ -123,12 +129,22 @@ class App:
         elif self._state == State.READER:
             if self._page_index > 0:
                 self._page_index -= 1
-                library_db.save_reading_state(self._current_book_id, self._page_index, self._font_size)
+                library_db.save_reading_state(self._current_book_id, self._page_index, self._font_size, self._font_family)
                 self._refresh_display()
 
         elif self._state == State.SETTINGS:
             if self._settings_cursor > 0:
                 self._settings_cursor -= 1
+                self._refresh_display()
+
+        elif self._state == State.FONT_PREVIEW:
+            sizes = renderer.FONT_SIZES
+            try:
+                idx = sizes.index(self._preview_font_size)
+            except ValueError:
+                idx = 2
+            if idx > 0:
+                self._preview_font_size = sizes[idx - 1]
                 self._refresh_display()
 
     def _handle_next(self) -> None:
@@ -146,12 +162,22 @@ class App:
         elif self._state == State.READER:
             if self._page_index < self._total_pages - 1:
                 self._page_index += 1
-                library_db.save_reading_state(self._current_book_id, self._page_index, self._font_size)
+                library_db.save_reading_state(self._current_book_id, self._page_index, self._font_size, self._font_family)
                 self._refresh_display()
 
         elif self._state == State.SETTINGS:
             self._settings_cursor += 1
             self._refresh_display()
+
+        elif self._state == State.FONT_PREVIEW:
+            sizes = renderer.FONT_SIZES
+            try:
+                idx = sizes.index(self._preview_font_size)
+            except ValueError:
+                idx = 2
+            if idx < len(sizes) - 1:
+                self._preview_font_size = sizes[idx + 1]
+                self._refresh_display()
 
     def _handle_select(self) -> None:
         if self._state == State.HOME:
@@ -167,6 +193,10 @@ class App:
         elif self._state == State.SETTINGS:
             self._settings_action(self._settings_cursor)
 
+        elif self._state == State.FONT_PREVIEW:
+            self._preview_font_family = "sans" if self._preview_font_family == "serif" else "serif"
+            self._refresh_display()
+
     def _handle_back(self) -> None:
         if self._state == State.HOME:
             self._goto_settings()
@@ -176,6 +206,8 @@ class App:
             self._close_book()
         elif self._state == State.SETTINGS:
             self._goto_home()
+        elif self._state == State.FONT_PREVIEW:
+            self._apply_font_preview()
 
     # ------------------------------------------------------------------ transitions
 
@@ -193,6 +225,26 @@ class App:
         self._settings_cursor = 0
         self._state = State.SETTINGS
         self._refresh_display()
+
+    def _goto_font_preview(self) -> None:
+        """Enter font preview screen, initialised with the currently applied settings."""
+        self._preview_font_size = self._font_size
+        self._preview_font_family = self._font_family
+        self._state = State.FONT_PREVIEW
+        self._refresh_display()
+
+    def _apply_font_preview(self) -> None:
+        """Apply previewed font settings (repaginate if changed) and return to Settings."""
+        changed = (self._preview_font_size != self._font_size or
+                   self._preview_font_family != self._font_family)
+        if changed:
+            self._font_size = self._preview_font_size
+            self._font_family = self._preview_font_family
+            config.set("reader", "font_size", self._font_size, persist=True)
+            config.set("reader", "font_family", self._font_family, persist=True)
+            page_cache.clear_all()
+            self._repaginate_current_book()
+        self._goto_settings()
 
     def _open_book(self, book_id: int) -> None:
         row = library_db.get_book(book_id)
@@ -215,11 +267,17 @@ class App:
         self._total_pages = self._reader.page_count()
         saved = library_db.get_reading_state(book_id)
         self._page_index = saved["page_index"]
-        # Restore per-book font size if one was saved; otherwise keep current
+        # Restore per-book font settings; repaginate if either changed
+        needs_repaginate = False
         if saved["font_size"] > 0 and saved["font_size"] != self._font_size:
             self._font_size = saved["font_size"]
             config.set("reader", "font_size", self._font_size)
-            # Re-paginate now that font size may have changed
+            needs_repaginate = True
+        if saved.get("font_family") and saved["font_family"] != self._font_family:
+            self._font_family = saved["font_family"]
+            config.set("reader", "font_family", self._font_family)
+            needs_repaginate = True
+        if needs_repaginate:
             self._reader.close()
             self._reader = get_reader(row["path"])
             self._meta = self._reader.load()
@@ -230,7 +288,7 @@ class App:
 
     def _close_book(self) -> None:
         if self._reader:
-            library_db.save_reading_state(self._current_book_id, self._page_index, self._font_size)
+            library_db.save_reading_state(self._current_book_id, self._page_index, self._font_size, self._font_family)
             self._reader.close()
             self._reader = None
         self._goto_library()
@@ -257,7 +315,7 @@ class App:
     def _shutdown(self) -> None:
         log.info("Shutting down...")
         if self._reader:
-            library_db.save_reading_state(self._current_book_id, self._page_index, self._font_size)
+            library_db.save_reading_state(self._current_book_id, self._page_index, self._font_size, self._font_family)
             self._reader.close()
         subprocess.run(["sudo", "shutdown", "-h", "now"])
 
@@ -269,7 +327,7 @@ class App:
         except ValueError:
             idx = 2
         self._font_size = sizes[(idx + 1) % len(sizes)]
-        config.set("reader", "font_size", self._font_size)
+        config.set("reader", "font_size", self._font_size, persist=True)
         page_cache.clear_all()
         self._repaginate_current_book()
         self._refresh_display()
@@ -297,23 +355,11 @@ class App:
             self._refresh_display()
 
         return [
-            {"title": f"Font Size: {self._font_size}", "subtitle": "SELECT to cycle", "action": self._cycle_font},
+            {"title": f"Font: {self._font_size}pt \u2022 {self._font_family.title()}", "subtitle": "SELECT to preview/change", "action": self._goto_font_preview},
             {"title": f"USB Mode: {'ON' if self._usb_mode else 'OFF'}", "subtitle": "SELECT to toggle", "action": toggle_usb},
             {"title": f"WiFi: {self._web_ip or 'Unknown'}", "subtitle": f"http://{self._web_ip}:{config.WEB_PORT}", "action": None},
             {"title": "Rescan Library", "subtitle": "Find new books", "action": rescan},
         ]
-
-    def _cycle_font(self) -> None:
-        sizes = [16, 18, 20, 22, 24, 28]
-        try:
-            idx = sizes.index(self._font_size)
-        except ValueError:
-            idx = 2
-        self._font_size = sizes[(idx + 1) % len(sizes)]
-        config.set("reader", "font_size", self._font_size)
-        page_cache.clear_all()
-        self._repaginate_current_book()
-        self._refresh_display()
 
     def _repaginate_current_book(self) -> None:
         """Re-load and re-paginate the current book after a font-size change.
@@ -327,7 +373,7 @@ class App:
         row = library_db.get_book(self._current_book_id)
         if not row:
             return
-        library_db.save_reading_state(self._current_book_id, self._page_index, self._font_size)
+        library_db.save_reading_state(self._current_book_id, self._page_index, self._font_size, self._font_family)
         self._reader.close()
         self._reader = None
         try:
@@ -337,8 +383,8 @@ class App:
             saved = library_db.get_reading_state(self._current_book_id)
             self._page_index = min(saved["page_index"], max(0, self._total_pages - 1))
             log.info(
-                "Re-paginated at font_size=%d: %d pages, restored to page %d",
-                self._font_size, self._total_pages, self._page_index,
+                "Re-paginated at font_size=%d family=%s: %d pages, restored to page %d",
+                self._font_size, self._font_family, self._total_pages, self._page_index,
             )
         except Exception as e:
             log.error("Failed to re-paginate book: %s", e)
@@ -392,7 +438,7 @@ class App:
 
         elif self._state == State.READER and self._reader:
             cached = page_cache.get(
-                self._current_book_id, self._page_index, self._font_size
+                self._current_book_id, self._page_index, self._font_size, self._font_family
             )
             if cached:
                 return cached
@@ -414,9 +460,10 @@ class App:
                     self._total_pages,
                     book_title,
                     font_size=self._font_size,
+                    font_family=self._font_family,
                 )
 
-            page_cache.put(self._current_book_id, self._page_index, self._font_size, img)
+            page_cache.put(self._current_book_id, self._page_index, self._font_size, self._font_family, img)
             return img
 
         elif self._state == State.SETTINGS:
@@ -426,6 +473,11 @@ class App:
                 visible["items"],
                 visible["selected"],
                 "Settings",
+            )
+
+        elif self._state == State.FONT_PREVIEW:
+            return renderer.render_font_preview(
+                self._preview_font_size, self._preview_font_family
             )
 
         return None
@@ -446,12 +498,13 @@ class App:
         page_index = self._page_index
         total_pages = self._total_pages
         font_size = self._font_size
+        font_family = self._font_family
 
         def _worker() -> None:
             for candidate in (page_index + 1,):
                 if candidate < 0 or candidate >= total_pages:
                     continue
-                if page_cache.get(book_id, candidate, font_size) is not None:
+                if page_cache.get(book_id, candidate, font_size, font_family) is not None:
                     continue  # already in cache, skip
 
                 # Acquire lock briefly to call get_page() safely
@@ -476,8 +529,9 @@ class App:
                         img = renderer.render_text_page(
                             page_content, candidate + 1, total_pages, title,
                             font_size=font_size,
+                            font_family=font_family,
                         )
-                    page_cache.put(book_id, candidate, font_size, img)
+                    page_cache.put(book_id, candidate, font_size, font_family, img)
                     log.debug("Pre-rendered page %d (book_id=%d)", candidate, book_id)
                 except Exception as e:
                     log.debug("Pre-render render %d failed: %s", candidate, e)

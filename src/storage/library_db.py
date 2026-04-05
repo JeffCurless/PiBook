@@ -48,6 +48,7 @@ def init() -> None:
         # Migrations (no-op if column already present)
         for stmt in (
             "ALTER TABLE reading_state ADD COLUMN font_size INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE reading_state ADD COLUMN font_family TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE books ADD COLUMN file_sig TEXT NOT NULL DEFAULT ''",
         ):
             try:
@@ -176,21 +177,29 @@ def delete_book(book_id: int) -> bool:
 def get_reading_state(book_id: int) -> dict:
     with _conn() as c:
         row = c.execute(
-            "SELECT page_index, font_size FROM reading_state WHERE book_id = ?", (book_id,)
+            "SELECT page_index, font_size, font_family FROM reading_state WHERE book_id = ?",
+            (book_id,),
         ).fetchone()
         if row:
-            return {"page_index": row["page_index"], "font_size": row["font_size"]}
-        return {"page_index": 0, "font_size": 0}
+            return {
+                "page_index": row["page_index"],
+                "font_size": row["font_size"],
+                "font_family": row["font_family"] or "",
+            }
+        return {"page_index": 0, "font_size": 0, "font_family": ""}
 
 
-def save_reading_state(book_id: int, page_index: int, font_size: int = 0) -> None:
+def save_reading_state(
+    book_id: int, page_index: int, font_size: int = 0, font_family: str = ""
+) -> None:
     with _conn() as c:
         c.execute(
-            "INSERT INTO reading_state (book_id, page_index, font_size, last_read) "
-            "VALUES (?, ?, ?, ?) "
+            "INSERT INTO reading_state (book_id, page_index, font_size, font_family, last_read) "
+            "VALUES (?, ?, ?, ?, ?) "
             "ON CONFLICT(book_id) DO UPDATE SET "
-            "page_index=excluded.page_index, font_size=excluded.font_size, last_read=excluded.last_read",
-            (book_id, page_index, font_size, _now()),
+            "page_index=excluded.page_index, font_size=excluded.font_size, "
+            "font_family=excluded.font_family, last_read=excluded.last_read",
+            (book_id, page_index, font_size, font_family, _now()),
         )
 
 
