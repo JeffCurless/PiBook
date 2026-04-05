@@ -251,18 +251,19 @@ src/
 
 ### 3.3 Threading Model
 
-PiBook runs three concurrent threads plus the main thread:
+PiBook runs four concurrent threads plus the main thread:
 
 | Thread | Name | Responsibility |
 |--------|------|---------------|
 | Main | `MainThread` | Blocks on `threading.Event().wait()` after startup |
+| Display worker | `display` | Dequeues prepared images and drives the Inky hardware (blocks for ~27s per update) |
 | Web server | `web-server` | Flask development server on port 8080 |
 | Sleep watchdog | `sleep-watchdog` | Polls for inactivity, triggers auto-sleep |
 | GPIO (gpiozero) | internal | gpiozero manages its own event threads per button |
 
 All button callbacks acquire `App._lock` (a `threading.Lock`) before modifying application state or triggering a display refresh. This prevents race conditions between simultaneous button presses and the sleep watchdog.
 
-The display push (`inky_driver.show()`) is a blocking call that takes 12–25 seconds. This is intentional — it runs on the calling thread (whichever button was pressed), naturally serializing display updates without an explicit queue.
+The display hardware push takes ~27 seconds. `inky_driver.async_show()` hands the prepared image off to a background `display` worker thread via a single-slot queue and returns immediately, so button callbacks are never blocked waiting for the ePaper panel to finish refreshing. If a new frame arrives before the previous one completes, the stale pending frame is silently dropped and replaced — only the most recent frame is ever shown.
 
 ---
 
@@ -287,33 +288,43 @@ Every screen update follows this pipeline:
 Button pressed
       │
       ▼
-App._handle_*()                   (state machine decides what to show)
+App._handle_*()                    (state machine decides what to show)
       │
       ▼
-App._render_current_state()       (selects the right renderer function)
+App._render_current_state()        (selects the right renderer function)
       │
-      ├── page_cache.get()         (check disk cache first)
+      ├── page_cache.get()          (check disk cache first — ~3ms PNG decode)
       │        │ hit
-      │        └──────────────────────────────────────────┐
-      │                                                   │
-      │         miss                                      │
-      ▼                                                   │
-BookReader.get_page(n)            (extract content)       │
-      │                                                   │
-      ▼                                                   │
-renderer.render_text_page()       (compose 800×480 PIL Image)
-   or renderer.render_image_page()                        │
-      │                                                   │
-      ▼                                                   │
-page_cache.put()                  (save PNG to disk)      │
-      │                                                   │
-      └──────────────── PIL Image ◄────────────────────────┘
+      │        └───────────────────────────────────────────────┐
+      │                                                        │
+      │         miss                                           │
+      ▼                                                        │
+BookReader.get_page(n)             (extract content)           │
+      │                                                        │
+      ▼                                                        │
+renderer.render_text_page()        (compose 480×800 PIL Image) │
+   or renderer.render_image_page()                             │
+      │                                                        │
+      ▼                                                        │
+page_cache.put()                   (save PNG to disk)          │
+      │                                                        │
+      └──────────────── PIL Image ◄─────────────────────────────┘
                              │
                              ▼
-                    inky_driver.show()     (push to hardware via SPI)
+                    inky_driver.async_show()
                              │
-                             ▼
-                    Inky Impression updates (~12-25s)
+                      rotate + convert + resize
+                      (~10-50ms on calling thread)
+                             │
+                             ▼ enqueue (non-blocking)
+                    ┌── display worker thread ──┐
+                    │  _display.set_image(img)  │
+                    │  _display.show()          │  (~27s)
+                    └───────────────────────────┘
+
+                    Meanwhile, App._start_prerender()
+                    renders page N+1 into cache on a
+                    daemon thread, ready for the next NEXT press.
 ```
 
 ### 4.3 Renderer Design
@@ -355,13 +366,15 @@ LIGHT_GRAY = (200, 200, 200)  # list selection highlight, progress bar bg
 
 ### 4.4 Page Cache
 
-`src/storage/page_cache.py` stores rendered PIL Images as PNG files on the microSD card, keyed by a 12-character MD5 hash of `"{book_id}_{page_index}_{font_size}"`.
+`src/storage/page_cache.py` stores rendered PIL Images as PNG files on the microSD card, keyed by a 12-character MD5 hash of `"{book_id}_{page_index}_{font_size}_{WIDTHxHEIGHT}"`. Including the display dimensions in the key means the cache auto-invalidates if the display is rotated or resized.
 
 **Why a disk cache rather than a memory cache?**
 
-The Raspberry Pi Zero 2 W has 512 MB of RAM shared between the OS, Python runtime, all loaded libraries, and the running application. A single 800×480 RGB image is 1.15 MB uncompressed. Caching even 20 pages would consume ~23 MB — acceptable, but unnecessary when the microSD card is 1000× cheaper than RAM and the bottleneck is always the ePaper refresh (12–25 seconds), not the PNG decode (< 50 ms).
+The Raspberry Pi Zero 2 W has 512 MB of RAM shared between the OS, Python runtime, all loaded libraries, and the running application. A single 480×800 RGB image is 1.15 MB uncompressed. Caching even 20 pages would consume ~23 MB — acceptable, but unnecessary when the microSD card is 1000× cheaper than RAM and the bottleneck is always the ePaper refresh (~27 seconds), not the PNG decode (~3 ms).
 
-The cache is invalidated (cleared entirely) when font size changes, since cached images at the old size would render incorrectly.
+The cache is invalidated (cleared entirely) when the font size changes. Per-book font size is remembered in the database, so the correct cache entries are used automatically on re-open.
+
+**Look-ahead pre-rendering:** After every page display, `App._start_prerender()` spawns a daemon thread that renders page N+1 into the cache while the display hardware is busy with the current update. The next NEXT press is then always a cache hit (~3ms instead of ~50ms).
 
 ---
 
@@ -421,13 +434,17 @@ Text pagination happens at `load()` time, not at render time, so that `page_coun
 **Algorithm:**
 
 1. Read all configured layout parameters from `config/settings.yaml` (font size, line spacing, margins)
-2. Calculate `lines_per_page = usable_height / (font_size × line_spacing)`
-3. Estimate `chars_per_line = usable_width / (font_size × 0.55)` — the 0.55 factor is a conservative average character width coefficient for proportional serif fonts
-4. For each paragraph, estimate the number of wrapped lines: `ceil(len(paragraph) / chars_per_line) + 1` (the +1 accounts for the paragraph gap)
-5. Accumulate paragraphs into the current page until adding the next paragraph would exceed `lines_per_page`
-6. Start a new page
+2. Load the TrueType font at the configured size for pixel-accurate measurement
+3. For each paragraph, count wrapped lines using `_count_wrapped_lines()` — this uses `font.getlength()` word-by-word with a shared word-width cache so each unique word is measured only once across the entire book (common words like "the" may appear thousands of times)
+4. Track height consumed on the current page in pixels (matching the renderer exactly: `n_lines × line_h + gap_h` per paragraph, `blank_h` for empty separators)
+5. When a paragraph would overflow the current page, split it at the exact line boundary that fits using `_split_paragraph()` — the first portion goes on the current page, the remainder is re-queued for the next page (implemented with a `deque` for O(1) re-insertion)
+6. EPUB chapter headings (`h1`, `h2`) always begin a fresh page regardless of available space
 
-**Why estimate rather than measure?** Measuring the exact pixel-wrapped line count requires loading a font and measuring each word — which is what `renderer._wrap_text()` does at render time. Pre-pagination uses the estimate to produce page counts that are accurate within ±1 page. The rendered page will never overflow the display even if the estimate is slightly off, because `renderer.render_text_page()` has its own overflow guard (`if y + line_h > H - mb: break`).
+**Pixel-accurate measurement:** Both the paginator and the renderer use `font.getlength()` with identical word-wrapping logic, so page boundaries are exact — pages are consistently 95–100% full with no content ever clipped or skipped.
+
+**Paragraph splitting:** Unlike the earlier "all-or-nothing" approach (which pushed entire paragraphs to the next page, leaving gaps), the paginator now fills every page to capacity. A paragraph that spans a page boundary is split mid-text, exactly as in a physical book. The split point is always at a word boundary — never mid-word.
+
+**Word cache performance:** For a 231-page MOBI, the word cache reduces font measurement calls by ~95%. Pagination of the full book completes in under 10 seconds on a Zero 2 W.
 
 ### 5.4 Image-Based Content
 
@@ -586,13 +603,15 @@ Up to 8 items are shown at a time. A sliding window keeps the selected item visi
 | Button | HOME | LIBRARY | READER | SETTINGS | SLEEP |
 |--------|------|---------|--------|----------|-------|
 | PREV | — | Scroll up | Previous page | Scroll up | — |
-| NEXT | — | Scroll down | Next page | Scroll down | — |
+| NEXT | Open last-read book | Scroll down | Next page | Scroll down | — |
 | SELECT | Open library | Open book | Cycle font size | Execute action | — |
 | BACK | Open settings | Return to home | Return to library | Return to home | — |
 | POWER (short) | Sleep | Sleep | Sleep | Sleep | Wake |
 | POWER (long) | Shutdown | Shutdown | Shutdown | Shutdown | Shutdown |
 
-**Font size cycling** (SELECT in reader): steps through `[16, 18, 20, 22, 24, 28]` pt. On each change, the page cache is cleared and the current page re-renders at the new size.
+**Font size cycling** (SELECT in reader or Font Size item in Settings): steps through `[16, 18, 20, 22, 24, 28]` pt. On each change the book is immediately re-paginated at the new size, the page cache is cleared, and the saved font size for that book is updated in the database so it is remembered on next open.
+
+**Per-book font size:** Each book remembers the font size it was last read at. Switching between books with different preferred sizes works automatically.
 
 ---
 
@@ -610,40 +629,51 @@ CREATE TABLE books (
     author      TEXT    NOT NULL DEFAULT 'Unknown Author',
     format      TEXT    NOT NULL DEFAULT '',   -- e.g. 'EPUB', 'PDF'
     total_pages INTEGER NOT NULL DEFAULT 0,    -- display pages after pagination
+    file_sig    TEXT    NOT NULL DEFAULT '',   -- "{mtime_ns}:{size}" for change detection
     added_at    TEXT    NOT NULL               -- ISO 8601 UTC timestamp
 );
 
 CREATE TABLE reading_state (
     book_id     INTEGER PRIMARY KEY REFERENCES books(id) ON DELETE CASCADE,
     page_index  INTEGER NOT NULL DEFAULT 0,    -- 0-based display page index
+    font_size   INTEGER NOT NULL DEFAULT 0,    -- last-used font size (0 = use config default)
     last_read   TEXT    NOT NULL               -- ISO 8601 UTC timestamp
 );
 ```
 
-`reading_state` uses `ON DELETE CASCADE` so that removing a book from the library also removes its reading position. The `last_read` timestamp on `reading_state` drives the "Continue reading" feature on the home screen (most recently read book via a JOIN sorted by `last_read DESC`).
+`reading_state` uses `ON DELETE CASCADE` so that removing a book from the library also removes its reading position. The `last_read` timestamp drives the "Continue reading" feature on the home screen (most recently read book via a JOIN sorted by `last_read DESC`).
+
+`file_sig` stores `"{mtime_ns}:{file_size}"` — two values from a single `os.stat()` call — used by the library scanner to skip re-parsing unchanged files. A stat call takes ~10 µs vs ~200 ms to fully parse an EPUB, so a 100-book library rescans in milliseconds after the first run.
+
+New columns are added via `ALTER TABLE` in `library_db.init()`, so existing databases are automatically migrated on first startup after an update.
 
 ### 7.2 Library Scanning
 
-`library_db.scan_books()` walks `~/Books/` recursively and adds any file whose extension is in `SUPPORTED_EXTENSIONS` and whose path is not already in the database.
+`library_db.scan_books()` walks `~/Books/` recursively and synchronises the database with the filesystem.
 
-For each new file, it instantiates the appropriate reader, calls `load()` to extract metadata and compute page count, then inserts a row. Files that exist in the DB but not on disk are automatically removed.
+For each file found:
+- **Unchanged** (path in DB and `file_sig` matches `stat()` result) — skipped entirely. No file I/O beyond the stat call.
+- **Changed** (path in DB but sig differs) — re-parsed to update metadata and page count.
+- **New** (path not in DB) — parsed, inserted with sig.
+- **Missing** (in DB but file deleted) — record removed.
 
 Scanning is triggered at three points:
 1. Application startup
 2. After a file is uploaded via the web UI
-3. When "Rescan Library" is selected in Settings (covers USB mass storage drops)
+3. When "Rescan Library" is selected in Settings
 
-**Performance note:** Scanning a library of 100 EPUB files takes roughly 15–30 seconds on a Zero 2 W because each file is fully parsed. This happens in the background before the first screen is shown. Future optimization could store a hash of each file and skip re-parsing unchanged files.
+**Performance:** On first run after setup all books are parsed once (populating `file_sig`). Subsequent startups — including after adding books via USB — complete in under 1 second for any library size, since only new or changed files are parsed.
 
 ### 7.3 Reading Position Persistence
 
-Reading position is saved as a `page_index` (0-based integer) in `reading_state`:
+Reading position and font size are saved together in `reading_state`:
 
 - Saved on **every page turn** (forward or backward)
 - Saved when **closing a book** (navigating back to library)
 - Saved on **shutdown** (via the shutdown handler)
+- Saved when **font size changes** (before re-paginating)
 
-On book open, `get_reading_state(book_id)` returns the saved `page_index` (defaulting to 0 if never read), and the reader jumps directly to that page.
+On book open, `get_reading_state(book_id)` returns both `page_index` and `font_size`. If a non-zero font size is stored, it overrides the global default and the book is re-paginated at that size before displaying. This means each book can be read at a different size and the preference is remembered indefinitely.
 
 ---
 
@@ -682,7 +712,7 @@ USB mass storage mode makes the Pi appear as a USB flash drive when connected to
 3. When the user enables USB mode from Settings, `usb_gadget.enable()` runs `sudo modprobe g_mass_storage file=/data/pibook.img stall=0 ro=0`
 4. The host PC sees a new removable drive named **PIBOOK**
 5. The user copies ebook files onto the drive and safely ejects it
-6. The user selects "Rescan Library" in Settings to import the new books
+6. The user toggles USB mode **OFF** in Settings — `disable()` unloads the kernel module (releasing the exclusive file lock on the image), then `import_books()` loop-mounts the image read-only, copies any new supported files into `~/Books/`, and unmounts. The library is rescanned automatically — new books appear immediately with no further action required.
 
 **Important:** Do not use the USB cable connected to the PWR IN port for OTG. Only the port labeled **USB** supports OTG mode. Use a data-capable cable — charge-only cables will not work.
 
@@ -699,7 +729,7 @@ PiBook has two levels of power management:
 - The display is not updated again (ePaper holds the last image passively)
 - Button polling continues, waiting for a wake signal
 - CPU frequency can optionally be dropped to `powersave` governor
-- A sleep watchdog thread monitors inactivity and triggers sleep automatically after `sleep_timeout` seconds (default: 300, set to 0 to disable)
+- A sleep watchdog thread monitors inactivity and triggers sleep automatically after `sleep_timeout` seconds (**default: 0 = disabled**; set to e.g. 300 in `settings.yaml` once the POWER button is wired)
 
 **Full shutdown** (POWER long press ≥ 3 seconds):
 - Reading position is saved
@@ -716,12 +746,12 @@ All configurable values live in `config/settings.yaml`. Changes take effect on t
 
 ```yaml
 display:
-  width: 800          # Display width in pixels
-  height: 480         # Display height in pixels
-  rotation: 0         # Display rotation: 0, 90, 180, or 270 degrees
+  width: 480          # Logical render width in pixels (portrait orientation)
+  height: 800         # Logical render height in pixels (portrait orientation)
+  rotation: -90       # Degrees: -90 rotates portrait render to landscape hardware
 
 reader:
-  font_size: 20       # Default body font size in points
+  font_size: 16       # Default body font size in points
   font_family: serif  # Font family: "serif" or "sans"
   line_spacing: 1.4   # Line height multiplier (1.0 = no extra spacing)
   margin_x: 30        # Left and right text margin in pixels
@@ -748,8 +778,10 @@ transfer:
   usb_image_size_gb: 4            # Image size in gigabytes (set once at setup)
 
 power:
-  sleep_timeout: 300  # Auto-sleep after N seconds of inactivity (0 = never)
+  sleep_timeout: 0    # Auto-sleep after N seconds of inactivity (0 = disabled)
 ```
+
+**Portrait mode:** The Inky Impression hardware is landscape (800×480). PiBook renders pages at 480×800 (portrait), then rotates the image −90° inside `inky_driver` before sending it to the hardware. The `display.width`/`height` settings reflect the logical render canvas, not the physical panel dimensions.
 
 ---
 
@@ -791,15 +823,16 @@ PiBook starts automatically after reboot. The web UI is available at `http://pib
 
 `setup.sh` runs the following steps in order:
 
-1. **System packages** — installs `python3-venv`, `libopenjp2-7`, `libatlas-base-dev`, `fonts-liberation`, `dosfstools` via `apt`
-2. **Enable SPI** — runs `sudo raspi-config nonint do_spi 0` to activate the SPI bus used by the Inky display
-3. **Python venv** — creates `.venv/` and upgrades pip
-4. **Python packages** — installs all packages from `requirements.txt`
-5. **Books directory** — creates `~/Books/`
-6. **USB gadget config** — appends `dtoverlay=dwc2` to `/boot/config.txt` and `dwc2` to `/etc/modules`
-7. **USB image** — creates `/data/pibook.img` (4 GB, FAT32, labeled PIBOOK) using `dd` + `mkdosfs`
-8. **Systemd service** — writes `/etc/systemd/system/pibook.service` with correct paths for the current user and enables it
-9. **Sudo permissions** — writes `/etc/sudoers.d/pibook` allowing passwordless `shutdown`, `modprobe`, and `rmmod` for the `pi` user
+1. **System packages** — installs `python3-venv`, `python3-dev`, `libopenjp2-7`, `libopenblas-dev`, `fonts-liberation`, `dosfstools`, `swig`, `liblgpio-dev` via `apt`
+2. **Enable SPI and I2C** — runs `raspi-config nonint do_spi 0` and `do_i2c 0` (SPI for the display panel, I2C for the EEPROM auto-detection)
+3. **Boot config** — appends `dtoverlay=dwc2` (USB OTG) and `dtoverlay=spi0-0cs` (releases GPIO8 chip-select so the Inky library can claim it) to `/boot/firmware/config.txt` (Bookworm) or `/boot/config.txt` (older OS)
+4. **Python venv** — creates `.venv/` and upgrades pip
+5. **Python packages** — installs all packages from `requirements.txt`
+6. **Books directory** — creates `~/Books/`
+7. **USB modules** — appends `dwc2` to `/etc/modules`
+8. **USB image** — creates `/data/pibook.img` (4 GB, FAT32, labeled PIBOOK) using `dd` + `mkdosfs`
+9. **Systemd service** — writes `/etc/systemd/system/pibook.service` with correct paths for the current user and enables it
+10. **Sudo permissions** — writes `/etc/sudoers.d/pibook` allowing passwordless `shutdown`, `modprobe`, `rmmod`, `/bin/mount`, `/bin/umount`, `/usr/bin/mount`, `/usr/bin/umount` for the current user
 
 **Service management:**
 
@@ -936,7 +969,8 @@ All dependencies are pinned to minimum versions in `requirements.txt`. The table
 
 | Package | Version | Purpose | Rationale |
 |---------|---------|---------|-----------|
-| `inky[rpi]` | ≥ 2.3.0 | Inky Impression hardware driver | Official Pimoroni library; `[rpi]` extra installs RPi-specific GPIO dependencies |
+| `inky` | ≥ 2.3.0 | Inky Impression hardware driver | Official Pimoroni library; `lgpio` is installed separately for Pi OS Bookworm compatibility |
+| `lgpio` | ≥ 0.2 | GPIO backend for gpiozero on Bookworm | Replaces the deprecated `RPi.GPIO` on 64-bit Pi OS; requires `liblgpio-dev` and `swig` to build |
 | `pillow` | ≥ 10.0.0 | Image composition and font rendering | Industry standard PIL fork; used for all screen rendering |
 | `ebooklib` | ≥ 0.18 | EPUB 2/3 parsing | Most complete Python EPUB library; handles spine, TOC, and metadata |
 | `beautifulsoup4` | ≥ 4.12 | HTML parsing within EPUB chapters | Required by ebooklib for XHTML content extraction |
@@ -997,13 +1031,12 @@ Set `power.sleep_timeout: 0` in `config/settings.yaml`.
 
 **Current limitations:**
 
-- **ePaper refresh latency.** The 12–25 second refresh makes rapid navigation feel slow. This is a hardware constraint of all electrophoretic displays and cannot be improved in software with the current panel.
+- **ePaper refresh latency.** The ~27 second refresh is a fundamental property of the ACeP electrophoretic panel and cannot be reduced in software. Look-ahead pre-rendering (page N+1 is rendered during the current refresh) keeps the perceived latency low for forward reading.
 - **No partial refresh.** The Inky Impression 7.3" does not expose a partial refresh API. Some smaller ePaper panels do support this.
 - **MOBI/AZW DRM.** Files purchased from Amazon with DRM enabled cannot be opened. Only DRM-free MOBI/AZW files are supported.
-- **Single-threaded book loading.** Opening a long book with many chapters can take several seconds while pagination runs. The display shows the previous screen during this time.
-- **Library scan speed.** Initial library scan opens and parses every new file. A 100-book library may take 30+ seconds to scan at startup.
-- **No font bundling.** The repo does not include font files. If system Liberation fonts are not installed, Pillow's bitmap fallback is used (no TrueType quality).
-- **USB and WiFi are mutually independent.** The OTG USB port cannot simultaneously serve as a data connection and a power source. A powered USB hub with OTG passthrough would be needed for simultaneous charging and USB transfer.
+- **Book loading time.** Opening a book for the first time (or after a font-size change) requires paginating the full text, which takes 5–10 seconds on a Zero 2 W. The display shows the previous screen during this time.
+- **No font bundling.** The repo does not include font files. If system Liberation fonts are not installed, Pillow's bitmap fallback is used (no TrueType quality). Install with `sudo apt install fonts-liberation`.
+- **USB and power share one port.** The OTG USB port cannot simultaneously transfer data and charge the battery. A powered USB hub with OTG passthrough would be needed for simultaneous operation.
 
 **Planned improvements:**
 
@@ -1014,9 +1047,7 @@ Set `power.sleep_timeout: 0` in `config/settings.yaml`.
 - **WiFi hotspot mode** (Pi broadcasts its own AP so transfer works without an existing network)
 - **Battery level indicator** on the home and settings screens (requires PiJuice or similar)
 - **Multiple font options** (allow choosing between bundled fonts)
-- **Incremental library scan** with file hash caching to skip unchanged books
 - **OPDS catalog server** (expose the library as a standard OPDS feed for Calibre and other clients)
-- **Landscape reading mode** for comics (rotate the display 90°)
 
 ---
 
