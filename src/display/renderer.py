@@ -21,7 +21,7 @@ LIGHT_GRAY = (200, 200, 200)
 
 # UI metrics
 PROGRESS_BAR_H = 6
-STATUS_H = 18   # height of the status line at bottom
+STATUS_H = 22   # height of the status line at bottom
 
 
 def _load_font(size: int, family: str = "serif", bold: bool = False) -> ImageFont.FreeTypeFont:
@@ -89,7 +89,7 @@ def render_text_page(
     draw = ImageDraw.Draw(img)
 
     body_font = _load_font(font_size, font_family)
-    status_font = _load_font(11, "sans")
+    status_font = _load_font(15, "sans")
 
     text_w = W - 2 * mx
     line_h = int(font_size * line_spacing)
@@ -135,7 +135,7 @@ def render_image_page(
     """Render a comic/image page scaled to fit the display."""
     W = config.DISPLAY_WIDTH
     H = config.DISPLAY_HEIGHT
-    status_font = _load_font(11, "sans")
+    status_font = _load_font(15, "sans")
 
     canvas = Image.new("RGB", (W, H), WHITE)
     available_h = H - STATUS_H - PROGRESS_BAR_H - 4
@@ -245,28 +245,28 @@ def render_home_screen(
     y = sep_y + 10
 
     if recent_title:
-        draw.text((16, y), "Continue reading:", font=hint_font, fill=DARK_GRAY)
+        draw.text((16, y), "Continue reading:", font=hint_font, fill=BLACK)
         y += 18
         draw.text((16, y), recent_title[:45], font=sub_font, fill=BLACK)
         y += 26
-        draw.text((16, y), "NEXT  →  resume", font=hint_font, fill=DARK_GRAY)
+        draw.text((16, y), "NEXT  →  resume", font=hint_font, fill=BLACK)
         y += 22
     else:
         y += 4
 
-    draw.text((16, y), "SELECT  →  Library", font=hint_font, fill=DARK_GRAY)
+    draw.text((16, y), "SELECT  →  Library", font=hint_font, fill=BLACK)
     y += 20
-    draw.text((16, y), "BACK    →  Settings", font=hint_font, fill=DARK_GRAY)
+    draw.text((16, y), "BACK    →  Settings", font=hint_font, fill=BLACK)
 
     # WiFi / USB info — right-aligned in the bottom strip
     if web_ip:
         wifi_text = f"http://{web_ip}:{config.WEB_PORT}"
         tw = hint_font.getlength(wifi_text)
-        draw.text((W - tw - 12, sep_y + 10), wifi_text, font=hint_font, fill=DARK_GRAY)
+        draw.text((W - tw - 12, sep_y + 10), wifi_text, font=hint_font, fill=BLACK)
     if usb_mode:
         usb_text = "USB: active"
         tw = hint_font.getlength(usb_text)
-        draw.text((W - tw - 12, sep_y + 30), usb_text, font=hint_font, fill=DARK_GRAY)
+        draw.text((W - tw - 12, sep_y + 30), usb_text, font=hint_font, fill=BLACK)
 
     return canvas
 
@@ -289,12 +289,12 @@ def _draw_status_bar(
     # Title (truncated)
     max_title = 50
     display_title = title[:max_title] + "…" if len(title) > max_title else title
-    draw.text((8, bar_y + 2), display_title, font=font, fill=DARK_GRAY)
+    draw.text((8, bar_y + 2), display_title, font=font, fill=BLACK)
 
     # Page number
     page_str = f"{page_num}/{total_pages}"
     pw = font.getlength(page_str)
-    draw.text((W - pw - 8, bar_y + 2), page_str, font=font, fill=DARK_GRAY)
+    draw.text((W - pw - 8, bar_y + 2), page_str, font=font, fill=BLACK)
 
     # Progress bar
     if total_pages > 0:
