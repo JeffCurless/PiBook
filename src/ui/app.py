@@ -77,21 +77,29 @@ class App:
     def on_prev(self) -> None:
         self._bump_activity()
         with self._lock:
+            if self._wake_if_sleeping():
+                return
             self._handle_prev()
 
     def on_next(self) -> None:
         self._bump_activity()
         with self._lock:
+            if self._wake_if_sleeping():
+                return
             self._handle_next()
 
     def on_select(self) -> None:
         self._bump_activity()
         with self._lock:
+            if self._wake_if_sleeping():
+                return
             self._handle_select()
 
     def on_back(self) -> None:
         self._bump_activity()
         with self._lock:
+            if self._wake_if_sleeping():
+                return
             self._handle_back()
 
     def on_power_short(self) -> None:
@@ -231,14 +239,20 @@ class App:
         self._prev_state = self._state
         self._state = State.SLEEP
         log.info("Entering sleep")
-        # Show a minimal "sleeping" screen or just blank
         img = renderer.render_home_screen()
-        inky_driver.show(img)
+        inky_driver.async_show(img)
 
     def _wake(self) -> None:
         self._state = self._prev_state
         log.info("Waking from sleep")
         self._refresh_display()
+
+    def _wake_if_sleeping(self) -> bool:
+        """Wake if currently sleeping. Returns True if the caller should skip its normal action."""
+        if self._state == State.SLEEP:
+            self._wake()
+            return True
+        return False
 
     def _shutdown(self) -> None:
         log.info("Shutting down...")

@@ -34,21 +34,33 @@ def _load_font(size: int, family: str = "serif", bold: bool = False) -> ImageFon
 
 
 def _wrap_text(text: str, font: ImageFont.FreeTypeFont, max_width: int) -> list[str]:
-    """Word-wrap text to fit within max_width pixels."""
+    """Word-wrap text to fit within max_width pixels.
+
+    Uses per-word width summation (word_w + space_w + next_word_w) to match
+    the paginator's algorithm exactly, so line breaks are identical at both
+    stages and the rendered output matches what was paginated.
+    """
     words = text.split()
+    if not words:
+        return [""]
+    space_w = font.getlength(" ")
     lines = []
-    current = []
+    current_words: list[str] = []
+    current_w = 0.0
     for word in words:
-        test = " ".join(current + [word])
-        w = font.getlength(test)
-        if w <= max_width:
-            current.append(word)
+        w = font.getlength(word)
+        if not current_words:
+            current_words = [word]
+            current_w = w
+        elif current_w + space_w + w <= max_width:
+            current_words.append(word)
+            current_w += space_w + w
         else:
-            if current:
-                lines.append(" ".join(current))
-            current = [word]
-    if current:
-        lines.append(" ".join(current))
+            lines.append(" ".join(current_words))
+            current_words = [word]
+            current_w = w
+    if current_words:
+        lines.append(" ".join(current_words))
     return lines or [""]
 
 

@@ -125,21 +125,36 @@ class PyMuPDFReader(BookReader):
 
     def _extract_all_text(self) -> list[str]:
         paragraphs = []
+        pending = ""
         for page in self._doc:
             blocks = page.get_text("blocks")  # [(x0,y0,x1,y1,text,block_no,block_type)]
             for block in blocks:
-                if block[6] == 0:  # text block (not image)
-                    text = block[4].strip()
-                    if text:
-                        # Join all lines in the block into one paragraph so the
-                        # renderer can word-wrap it properly.  Splitting by line
-                        # was producing one "paragraph" per source line, causing
-                        # every page to be grossly under-filled.
-                        para = " ".join(
-                            line.strip() for line in text.splitlines() if line.strip()
-                        )
-                        if para:
-                            paragraphs.append(para)
+                if block[6] != 0:  # image block — flush any pending text
+                    if pending:
+                        paragraphs.append(pending)
+                        pending = ""
+                    continue
+                text = block[4].strip()
+                if not text:
+                    continue
+                para = " ".join(
+                    line.strip() for line in text.splitlines() if line.strip()
+                )
+                if not para:
+                    continue
+                if pending:
+                    pending = pending + " " + para
+                else:
+                    pending = para
+                # Flush when the block ends a sentence.  Blocks that end
+                # mid-sentence (no terminal punctuation) are continuations —
+                # merging them avoids stray short lines like "but it" standing
+                # alone when the source format had a soft line-break mid-sentence.
+                if para[-1] in '.!?"\'\u2019\u201d\u2026)':
+                    paragraphs.append(pending)
+                    pending = ""
+        if pending:
+            paragraphs.append(pending)
         return paragraphs
 
     def _render_doc_page(self, doc_page_idx: int) -> Image.Image:
