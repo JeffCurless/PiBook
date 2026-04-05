@@ -517,17 +517,34 @@ Each state owns a slice of the App's instance state:
 ┌──────────────────────────────────────────────────────────────┐
 │                                                              │
 │                                                              │
-│                         PiBook                               │
-│     ──────────────────────────────────────────────────       │
-│     Continue reading:                                        │
-│     The Great Gatsby                                         │
+│                   pibook.jpg                                 │
+│            (scaled to display width,                         │
+│             top ~72% of screen)                              │
 │                                                              │
 │                                                              │
 │                                                              │
-│     SELECT  →  Library              WiFi: http://10.0.0.5   │
-│     BACK    →  Settings                           :8080      │
+├──────────────────────────────────────────────────────────────┤  ← separator
+│ Continue reading:              http://10.0.0.5:8080          │
+│ The Great Gatsby                                             │
+│ NEXT  →  resume                                              │
+│ SELECT →  Library                                            │
+│ BACK   →  Settings                                           │
 └──────────────────────────────────────────────────────────────┘
 ```
+
+**Splash image (`pibook.jpg`):** Place a JPEG named `pibook.jpg` in the project root directory. It is scaled to the full display width (480 px) while preserving its aspect ratio, and the top portion is shown — the image is cropped at `display_height − 220 px` (580 px on the default 480×800 portrait canvas). The bottom 220 px are reserved for the text strip. If the file is missing the text strip still renders on a white background.
+
+**Bottom text strip layout (580–800 px):**
+
+| Element | Condition |
+|---------|-----------|
+| "Continue reading:" label | Only when a book has been opened before |
+| Book title (up to 45 chars) | Only when a book has been opened before |
+| "NEXT → resume" hint | Only when a book has been opened before |
+| "SELECT → Library" | Always |
+| "BACK → Settings" | Always |
+| WiFi URL (right-aligned) | When device has a network address |
+| "USB: active" (right-aligned) | When USB mass storage mode is on |
 
 **Library Screen**
 
@@ -907,6 +924,7 @@ ePaper/
 ├── README.md                       This file
 ├── requirements.txt                Python package dependencies
 ├── setup.sh                        One-time system setup script
+├── pibook.jpg                      Home screen splash image (scaled to display width)
 │
 ├── config/
 │   └── settings.yaml               User-editable configuration

@@ -205,43 +205,70 @@ def render_home_screen(
     web_ip: str = "",
     usb_mode: bool = False,
 ) -> Image.Image:
-    """Render the home/splash screen."""
+    """Render the home/splash screen.
+
+    Top portion: pibook.jpg scaled to display width (cropped to fit).
+    Bottom strip (~220px): continue-reading hint, button guide, WiFi info.
+    """
+    import os
     W = config.DISPLAY_WIDTH
     H = config.DISPLAY_HEIGHT
-    img = Image.new("RGB", (W, H), WHITE)
-    draw = ImageDraw.Draw(img)
+    TEXT_STRIP = 220          # pixels reserved at the bottom for text
+    IMAGE_H = H - TEXT_STRIP  # image occupies the top portion
 
-    title_font = _load_font(48, "serif", bold=True)
+    canvas = Image.new("RGB", (W, H), WHITE)
+    draw = ImageDraw.Draw(canvas)
+
     sub_font = _load_font(18, "sans")
     hint_font = _load_font(14, "sans")
 
-    # Title
-    draw.text((W // 2 - 80, 80), "PiBook", font=title_font, fill=BLACK)
-    draw.line([40, 150, W - 40, 150], fill=DARK_GRAY, width=2)
+    # ── Splash image ─────────────────────────────────────────────────────────
+    splash_path = str(config.PROJECT_ROOT / "pibook.jpg")
+    if os.path.exists(splash_path):
+        try:
+            splash = Image.open(splash_path).convert("RGB")
+            # Scale to full display width, preserve aspect ratio
+            scale = W / splash.width
+            scaled_h = int(splash.height * scale)
+            splash = splash.resize((W, scaled_h), Image.LANCZOS)
+            # Crop to IMAGE_H (show top of image)
+            splash = splash.crop((0, 0, W, min(IMAGE_H, scaled_h)))
+            canvas.paste(splash, (0, 0))
+        except Exception as e:
+            log.warning("Could not load splash image: %s", e)
 
-    # Recent book hint
+    # ── Separator ─────────────────────────────────────────────────────────────
+    sep_y = IMAGE_H
+    draw.line([0, sep_y, W, sep_y], fill=DARK_GRAY, width=1)
+
+    # ── Bottom text strip ─────────────────────────────────────────────────────
+    y = sep_y + 10
+
     if recent_title:
-        draw.text((40, 170), "Continue reading:", font=sub_font, fill=DARK_GRAY)
-        draw.text((40, 196), recent_title[:50], font=sub_font, fill=BLACK)
-
-    # Controls hint
-    hints = [
-        "SELECT  →  Library",
-        "BACK    →  Settings",
-    ]
-    y = H - 100
-    for hint in hints:
-        draw.text((40, y), hint, font=hint_font, fill=DARK_GRAY)
+        draw.text((16, y), "Continue reading:", font=hint_font, fill=DARK_GRAY)
+        y += 18
+        draw.text((16, y), recent_title[:45], font=sub_font, fill=BLACK)
+        y += 26
+        draw.text((16, y), "NEXT  →  resume", font=hint_font, fill=DARK_GRAY)
         y += 22
+    else:
+        y += 4
 
-    # Transfer info
+    draw.text((16, y), "SELECT  →  Library", font=hint_font, fill=DARK_GRAY)
+    y += 20
+    draw.text((16, y), "BACK    →  Settings", font=hint_font, fill=DARK_GRAY)
+
+    # WiFi / USB info — right-aligned in the bottom strip
     if web_ip:
-        draw.text((W - 260, H - 100), f"WiFi: http://{web_ip}:{config.WEB_PORT}",
-                  font=hint_font, fill=DARK_GRAY)
+        wifi_text = f"http://{web_ip}:{config.WEB_PORT}"
+        tw = hint_font.getlength(wifi_text)
+        draw.text((W - tw - 12, sep_y + 10), wifi_text, font=hint_font, fill=DARK_GRAY)
     if usb_mode:
-        draw.text((W - 260, H - 78), "USB: mass storage active", font=hint_font, fill=DARK_GRAY)
+        usb_text = "USB: active"
+        tw = hint_font.getlength(usb_text)
+        draw.text((W - tw - 12, sep_y + 30), usb_text, font=hint_font, fill=DARK_GRAY)
 
-    return img
+    return canvas
 
 
 def _draw_status_bar(
