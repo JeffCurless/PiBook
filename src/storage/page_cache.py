@@ -18,7 +18,8 @@ def _cache_path(book_id: int, page_index: int, font_size: int) -> Path:
     key = (f"{book_id}_{page_index}_{font_size}"
            f"_{config.DISPLAY_WIDTH}x{config.DISPLAY_HEIGHT}")
     h = hashlib.md5(key.encode()).hexdigest()[:12]
-    return config.CACHE_DIR / f"{h}.png"
+    # Prefix with book_id so invalidate_book() can glob all entries for a book
+    return config.CACHE_DIR / f"{book_id}_{h}.png"
 
 
 def get(book_id: int, page_index: int, font_size: int) -> "Image.Image | None":
@@ -42,14 +43,12 @@ def put(book_id: int, page_index: int, font_size: int, image: Image.Image) -> No
 
 
 def invalidate_book(book_id: int) -> None:
-    """Intended to remove cached pages for a single book.
-
-    Currently not implemented: the cache key is an MD5 hash of
-    (book_id, page_index, font_size, dimensions) so individual book entries
-    cannot be enumerated without a reverse-lookup index. Use clear_all()
-    to purge the entire cache (e.g., after a font size change).
-    """
-    pass
+    """Remove all cached pages for a specific book."""
+    if not config.CACHE_DIR.exists():
+        return
+    for f in config.CACHE_DIR.glob(f"{book_id}_*.png"):
+        f.unlink(missing_ok=True)
+    log.debug("Cache invalidated for book_id=%d", book_id)
 
 
 def clear_all() -> None:

@@ -515,3 +515,21 @@ class App:
 
     def set_web_ip(self, ip: str) -> None:
         self._web_ip = ip
+
+    def on_library_changed(self) -> None:
+        """Called by the web server after an upload or delete.
+
+        If the currently-open book was deleted, close it and return to the
+        library screen.  Otherwise the reader would be pointing at a file
+        that no longer exists on disk.
+        """
+        with self._lock:
+            if self._state == State.READER and self._current_book_id is not None:
+                from storage import library_db as _ldb
+                if not _ldb.get_book(self._current_book_id):
+                    log.info("Currently open book was deleted — closing reader.")
+                    if self._reader:
+                        self._reader.close()
+                        self._reader = None
+                    self._current_book_id = None
+                    self._goto_library()

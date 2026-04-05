@@ -156,7 +156,10 @@ def get_book(book_id: int) -> Optional[sqlite3.Row]:
 
 
 def delete_book(book_id: int) -> bool:
-    """Remove a book from the DB and delete its file."""
+    """Remove a book from the DB, delete its file, and purge its page cache.
+
+    The reading_state row is removed automatically via ON DELETE CASCADE.
+    """
     with _conn() as c:
         row = c.execute("SELECT path FROM books WHERE id = ?", (book_id,)).fetchone()
         if not row:
@@ -165,6 +168,8 @@ def delete_book(book_id: int) -> bool:
         if path.exists():
             path.unlink()
         c.execute("DELETE FROM books WHERE id = ?", (book_id,))
+    from storage import page_cache
+    page_cache.invalidate_book(book_id)
     return True
 
 

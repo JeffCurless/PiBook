@@ -35,7 +35,7 @@ def main():
     app = App()
 
     # Start web server
-    web = WebServer(on_library_changed=lambda: None)
+    web = WebServer(on_library_changed=app.on_library_changed)
     ip = web.start()
     app.set_web_ip(ip)
 
