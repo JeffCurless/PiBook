@@ -3,6 +3,7 @@
 States:
   HOME → LIBRARY → READER
   HOME → SETTINGS → FONT_PREVIEW
+  HOME → SETTINGS → WIFI_SETUP
   READER → LIBRARY (back)
   Any → SLEEP (power short, or watchdog if sleep_timeout > 0)
   SLEEP → prev state (any button press)
@@ -31,6 +32,7 @@ class State(Enum):
     READER = auto()
     SETTINGS = auto()
     FONT_PREVIEW = auto()
+    WIFI_SETUP = auto()
     SLEEP = auto()
 
 
@@ -62,6 +64,12 @@ class App:
         # Font preview state (independent of applied settings until confirmed)
         self._preview_font_size: int = self._font_size
         self._preview_font_family: str = self._font_family
+
+        # WiFi setup state
+        self._wifi_mode: str = "online"   # "online" | "hotspot" | "no_nmcli"
+        self._wifi_ssid: str = ""
+        self._wifi_ip: str = ""
+        self._wifi_password: str = ""
 
         # Transfer
         self._web_ip = ""
@@ -197,6 +205,13 @@ class App:
             self._preview_font_family = "sans" if self._preview_font_family == "serif" else "serif"
             self._refresh_display()
 
+        elif self._state == State.WIFI_SETUP:
+            if self._wifi_mode == "hotspot":
+                from transfer import wifi_manager
+                threading.Thread(target=wifi_manager.stop_hotspot,
+                                 daemon=True, name="hotspot-stop").start()
+            self._goto_settings()
+
     def _handle_back(self) -> None:
         if self._state == State.HOME:
             self._goto_settings()
@@ -208,6 +223,9 @@ class App:
             self._goto_home()
         elif self._state == State.FONT_PREVIEW:
             self._apply_font_preview()
+
+        elif self._state == State.WIFI_SETUP:
+            self._exit_wifi_setup()
 
     # ------------------------------------------------------------------ transitions
 
@@ -244,6 +262,38 @@ class App:
             config.set("reader", "font_family", self._font_family, persist=True)
             page_cache.clear_all()
             self._repaginate_current_book()
+        self._goto_settings()
+
+    def _goto_wifi_setup(self) -> None:
+        """Enter WiFi setup screen; starts hotspot if not currently connected."""
+        from transfer import wifi_manager
+        if not wifi_manager.is_available():
+            self._wifi_mode = "no_nmcli"
+            self._wifi_ssid = ""
+            self._wifi_ip = ""
+            self._wifi_password = ""
+        else:
+            status = wifi_manager.get_status()
+            if status["connected"] and not status["hotspot"]:
+                self._wifi_mode = "online"
+                self._wifi_ssid = status["ssid"]
+                self._wifi_ip = status["ip"]
+                self._wifi_password = ""
+            else:
+                ok = wifi_manager.start_hotspot()
+                self._wifi_mode = "hotspot" if ok else "no_nmcli"
+                self._wifi_ssid = wifi_manager.HOTSPOT_SSID
+                self._wifi_ip = wifi_manager.HOTSPOT_IP
+                self._wifi_password = wifi_manager.HOTSPOT_PASSWORD
+        self._state = State.WIFI_SETUP
+        self._refresh_display()
+
+    def _exit_wifi_setup(self) -> None:
+        """Leave WiFi setup screen; tears down hotspot in background if active."""
+        if self._wifi_mode == "hotspot":
+            from transfer import wifi_manager
+            threading.Thread(target=wifi_manager.stop_hotspot,
+                             daemon=True, name="hotspot-stop").start()
         self._goto_settings()
 
     def _open_book(self, book_id: int) -> None:
@@ -362,7 +412,7 @@ class App:
         return [
             {"title": f"Font: {self._font_size}pt \u2022 {self._font_family.title()}", "subtitle": "SELECT to preview/change", "action": self._goto_font_preview},
             {"title": f"USB Mode: {'ON' if self._usb_mode else 'OFF'}", "subtitle": "SELECT to toggle", "action": toggle_usb},
-            {"title": f"WiFi: {self._web_ip or 'Unknown'}", "subtitle": f"http://{self._web_ip}:{config.WEB_PORT}", "action": None},
+            {"title": f"WiFi: {self._web_ip or 'Not connected'}", "subtitle": "SELECT to configure", "action": self._goto_wifi_setup},
             {"title": "Rescan Library", "subtitle": "Find new books", "action": rescan},
         ]
 
@@ -485,6 +535,15 @@ class App:
                 self._preview_font_size, self._preview_font_family
             )
 
+        elif self._state == State.WIFI_SETUP:
+            return renderer.render_wifi_setup(
+                mode=self._wifi_mode,
+                ssid=self._wifi_ssid,
+                ip=self._wifi_ip,
+                password=self._wifi_password,
+                web_port=config.WEB_PORT,
+            )
+
         return None
 
     def _start_prerender(self) -> None:
@@ -574,6 +633,18 @@ class App:
 
     def set_web_ip(self, ip: str) -> None:
         self._web_ip = ip
+
+    def on_wifi_connected(self, new_ip: str) -> None:
+        """Called by the web server after a successful WiFi connection.
+
+        Updates the displayed IP and refreshes the WiFi setup screen if visible.
+        """
+        with self._lock:
+            self._web_ip = new_ip
+            if self._state == State.WIFI_SETUP:
+                self._wifi_mode = "online"
+                self._wifi_ip = new_ip
+                self._refresh_display()
 
     def on_library_changed(self) -> None:
         """Called by the web server after an upload or delete.

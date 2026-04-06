@@ -29,13 +29,18 @@ def main():
     from ui.app import App
     from input.buttons import ButtonHandler
     from transfer.web_server import WebServer
+    from transfer import wifi_manager
 
     log.info("PiBook starting...")
 
     app = App()
 
     # Start web server
-    web = WebServer(on_library_changed=app.on_library_changed)
+    web = WebServer(
+        on_library_changed=app.on_library_changed,
+        wifi_mgr=wifi_manager,
+        on_wifi_connected=app.on_wifi_connected,
+    )
     ip = web.start()
     app.set_web_ip(ip)
 
