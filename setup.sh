@@ -112,12 +112,12 @@ sudo systemctl daemon-reload
 sudo systemctl enable pibook.service
 echo "  Service installed and enabled."
 
-# 9. sudoers for shutdown/modprobe without password
+# 9. sudoers for shutdown/modprobe/nmcli without password
 echo "[9/9] Configuring sudo permissions..."
 SUDOERS_FILE="/etc/sudoers.d/pibook"
 sudo tee "$SUDOERS_FILE" > /dev/null <<EOF
-# PiBook: allow shutdown and USB gadget control without password
-$USER ALL=(ALL) NOPASSWD: /sbin/shutdown, /sbin/modprobe, /sbin/rmmod, /bin/mount, /bin/umount, /usr/bin/mount, /usr/bin/umount
+# PiBook: allow shutdown, USB gadget control, and WiFi configuration without password
+$USER ALL=(ALL) NOPASSWD: /sbin/shutdown, /sbin/modprobe, /sbin/rmmod, /bin/mount, /bin/umount, /usr/bin/mount, /usr/bin/umount, /usr/bin/nmcli
 EOF
 sudo chmod 440 "$SUDOERS_FILE"
 

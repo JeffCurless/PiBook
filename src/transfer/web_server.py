@@ -1,9 +1,10 @@
-"""Flask web server for WiFi book transfer.
+"""Flask web server for book transfer and WiFi configuration.
 
-Provides a simple browser-based UI for uploading, downloading, and deleting
-books. Intended to run as a background daemon thread.
+Provides browser-based UIs for:
+  - Uploading, downloading, and deleting books  (http://<ip>:8080/)
+  - WiFi network selection and connection       (http://<ip>:8080/wifi)
 
-Accessible at http://<device-ip>:8080
+Intended to run as a background daemon thread.
 """
 
 import logging
@@ -125,6 +126,145 @@ loadBooks();
 """
 
 
+_WIFI_HTML = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PiBook WiFi Setup</title>
+<style>
+  body { font-family: sans-serif; max-width: 600px; margin: 2rem auto; padding: 0 1rem; background: #f5f5f5; }
+  h1 { color: #222; }
+  .card { background: #fff; border-radius: 8px; padding: 1.5rem; margin-bottom: 1.5rem; }
+  label { display: block; margin-bottom: .4rem; font-weight: bold; }
+  select, input[type=password], input[type=text] {
+    width: 100%; padding: .5rem; border: 1px solid #ccc; border-radius: 4px;
+    font-size: 1rem; box-sizing: border-box; margin-bottom: 1rem;
+  }
+  .pw-row { display: flex; align-items: center; gap: .5rem; margin-bottom: 1rem; }
+  .pw-row input { margin-bottom: 0; flex: 1; }
+  .pw-row label { font-weight: normal; margin-bottom: 0; white-space: nowrap; }
+  button { background: #333; color: #fff; border: none; padding: .6rem 1.4rem;
+           border-radius: 4px; cursor: pointer; font-size: 1rem; }
+  button:disabled { background: #999; cursor: not-allowed; }
+  .status { margin-top: 1rem; padding: .75rem; border-radius: 4px; min-height: 2em; font-size: .95rem; }
+  .ok   { background: #d4edda; color: #155724; }
+  .err  { background: #f8d7da; color: #721c24; }
+  .info { background: #d1ecf1; color: #0c5460; }
+  .refresh { float: right; font-size: .85rem; cursor: pointer; color: #0066cc; text-decoration: underline; background: none; border: none; padding: 0; }
+</style>
+</head>
+<body>
+<h1>PiBook WiFi Setup</h1>
+<div class="card">
+  <label for="network">
+    Select Network
+    <button class="refresh" onclick="scanNetworks()">Refresh</button>
+  </label>
+  <select id="network"><option>Scanning&hellip;</option></select>
+  <label for="password">Password</label>
+  <div class="pw-row">
+    <input type="password" id="password" placeholder="Leave blank for open networks">
+    <label><input type="checkbox" onchange="document.getElementById('password').type=this.checked?'text':'password'"> Show</label>
+  </div>
+  <button id="connect-btn" onclick="connectNetwork()">Connect</button>
+  <div id="status" class="status info">Loading networks&hellip;</div>
+</div>
+<script>
+let pollTimer = null;
+
+async function scanNetworks() {
+  const sel = document.getElementById('network');
+  sel.innerHTML = '<option>Scanning\u2026</option>';
+  setStatus('Scanning for networks\u2026', 'info');
+  try {
+    const res = await fetch('/wifi/scan');
+    if (!res.ok) { throw new Error(await res.text()); }
+    const nets = await res.json();
+    sel.innerHTML = '';
+    if (!nets.length) {
+      sel.innerHTML = '<option>No networks found</option>';
+      setStatus('No networks found. Try refreshing.', 'info');
+      return;
+    }
+    nets.forEach(n => {
+      const opt = document.createElement('option');
+      opt.value = n.ssid;
+      const lock = n.security ? ' \U0001F512' : '';
+      opt.textContent = n.ssid + ' (' + n.signal + '%)' + lock + (n.connected ? ' \u2713' : '');
+      if (n.connected) opt.selected = true;
+      sel.appendChild(opt);
+    });
+    setStatus(nets.length + ' network(s) found.', 'info');
+  } catch(e) {
+    sel.innerHTML = '<option>Scan failed</option>';
+    setStatus('Scan failed: ' + e.message, 'err');
+  }
+}
+
+function setStatus(msg, cls) {
+  const el = document.getElementById('status');
+  el.textContent = msg;
+  el.className = 'status ' + cls;
+}
+
+async function connectNetwork() {
+  const ssid = document.getElementById('network').value;
+  if (!ssid || ssid.endsWith('\u2026') || ssid === 'No networks found' || ssid === 'Scan failed') {
+    setStatus('Please select a network first.', 'err');
+    return;
+  }
+  const password = document.getElementById('password').value;
+  document.getElementById('connect-btn').disabled = true;
+  setStatus('Connecting to \u201c' + ssid + '\u201d\u2026', 'info');
+
+  try {
+    await fetch('/wifi/connect', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ssid: ssid, password: password})
+    });
+  } catch(e) { /* ignore — server may be temporarily unreachable */ }
+
+  // Poll /wifi/status every 2 seconds for up to 30 seconds
+  let attempts = 0;
+  if (pollTimer) clearInterval(pollTimer);
+  pollTimer = setInterval(async () => {
+    attempts++;
+    try {
+      const res = await fetch('/wifi/status');
+      const data = await res.json();
+      if (data.status === 'ok') {
+        clearInterval(pollTimer);
+        setStatus('\u2713 Connected to \u201c' + data.ssid + '\u201d.  New address: http://' + data.ip + ':{{ port }}/  \u2014 Reconnect your device to \u201c' + data.ssid + '\u201d to continue.', 'ok');
+        document.getElementById('connect-btn').disabled = false;
+      } else if (data.status === 'error') {
+        clearInterval(pollTimer);
+        setStatus('Connection failed: ' + (data.message || 'Unknown error'), 'err');
+        document.getElementById('connect-btn').disabled = false;
+      } else if (attempts >= 15) {
+        clearInterval(pollTimer);
+        setStatus('Timed out waiting for connection.', 'err');
+        document.getElementById('connect-btn').disabled = false;
+      }
+    } catch(e) {
+      // Fetch failed — likely because the hotspot just went down after a successful connect
+      if (attempts >= 3) {
+        clearInterval(pollTimer);
+        setStatus('Network changed. If connecting via hotspot, reconnect to your home network and check http://[new-ip]:{{ port }}/', 'info');
+        document.getElementById('connect-btn').disabled = false;
+      }
+    }
+  }, 2000);
+}
+
+scanNetworks();
+</script>
+</body>
+</html>
+"""
+
+
 def _get_local_ip() -> str:
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -136,7 +276,11 @@ def _get_local_ip() -> str:
         return "127.0.0.1"
 
 
-def create_app(on_library_changed: Optional[Callable] = None) -> Flask:
+def create_app(
+    on_library_changed: Optional[Callable] = None,
+    wifi_mgr=None,
+    on_wifi_connected: Optional[Callable] = None,
+) -> Flask:
     """Create the Flask application."""
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = 256 * 1024 * 1024  # 256MB max upload
@@ -205,14 +349,80 @@ def create_app(on_library_changed: Optional[Callable] = None) -> Flask:
             on_library_changed()
         return jsonify({"message": "Deleted"}), 200
 
+    # ── WiFi configuration routes ─────────────────────────────────────────
+
+    def _wifi_unavailable():
+        return jsonify({"error": "NetworkManager not available"}), 503
+
+    @app.route("/wifi")
+    def wifi_page():
+        if wifi_mgr is None or not wifi_mgr.is_available():
+            return "<h2>NetworkManager not available on this device.</h2>", 503
+        return render_template_string(_WIFI_HTML, port=config.WEB_PORT)
+
+    @app.route("/wifi/scan")
+    def wifi_scan():
+        if wifi_mgr is None or not wifi_mgr.is_available():
+            return _wifi_unavailable()
+        return jsonify(wifi_mgr.scan_networks())
+
+    @app.route("/wifi/status")
+    def wifi_status():
+        if wifi_mgr is None or not wifi_mgr.is_available():
+            return _wifi_unavailable()
+        return jsonify(wifi_mgr.get_connect_result())
+
+    @app.route("/wifi/connect", methods=["POST"])
+    def wifi_connect():
+        if wifi_mgr is None or not wifi_mgr.is_available():
+            return _wifi_unavailable()
+        data = request.get_json(silent=True) or {}
+        ssid = str(data.get("ssid", "")).strip()
+        password = str(data.get("password", ""))
+        if not ssid:
+            return jsonify({"error": "ssid required"}), 400
+
+        def _on_done(new_ip):
+            if new_ip:
+                wifi_mgr.stop_hotspot()
+                if on_wifi_connected:
+                    on_wifi_connected(new_ip)
+
+        wifi_mgr.connect_async(ssid, password, _on_done)
+        return jsonify({"status": "connecting"}), 202
+
+    @app.route("/wifi/hotspot/start", methods=["POST"])
+    def wifi_hotspot_start():
+        if wifi_mgr is None or not wifi_mgr.is_available():
+            return _wifi_unavailable()
+        ok = wifi_mgr.start_hotspot()
+        return jsonify({
+            "ok": ok,
+            "ssid": wifi_mgr.HOTSPOT_SSID,
+            "password": wifi_mgr.HOTSPOT_PASSWORD,
+            "url": f"http://{wifi_mgr.HOTSPOT_IP}:{config.WEB_PORT}/wifi",
+        })
+
+    @app.route("/wifi/hotspot/stop", methods=["POST"])
+    def wifi_hotspot_stop():
+        if wifi_mgr is None or not wifi_mgr.is_available():
+            return _wifi_unavailable()
+        ok = wifi_mgr.stop_hotspot()
+        return jsonify({"ok": ok})
+
     return app
 
 
 class WebServer:
     """Manages the Flask server in a background daemon thread."""
 
-    def __init__(self, on_library_changed: Optional[Callable] = None):
-        self._app = create_app(on_library_changed)
+    def __init__(
+        self,
+        on_library_changed: Optional[Callable] = None,
+        wifi_mgr=None,
+        on_wifi_connected: Optional[Callable] = None,
+    ):
+        self._app = create_app(on_library_changed, wifi_mgr, on_wifi_connected)
         self._thread: Optional[threading.Thread] = None
         self.ip = _get_local_ip()
 

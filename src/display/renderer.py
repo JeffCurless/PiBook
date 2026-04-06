@@ -389,6 +389,112 @@ def render_font_preview(font_size: int, font_family: str) -> Image.Image:
     return img
 
 
+def _render_qr(url: str, size: int) -> "Optional[Image.Image]":
+    """Render a QR code for url at the given pixel size, or None on failure."""
+    try:
+        import qrcode  # type: ignore
+        qr = qrcode.make(url)
+        return qr.resize((size, size), Image.NEAREST).convert("RGB")
+    except Exception:
+        return None
+
+
+def render_wifi_setup(
+    mode: str,
+    ssid: str = "",
+    ip: str = "",
+    password: str = "",
+    web_port: int = 8080,
+) -> Image.Image:
+    """Render the WiFi configuration screen.
+
+    Args:
+        mode: "online" | "hotspot" | "no_nmcli"
+        ssid:     Current or hotspot SSID.
+        ip:       Device IP (online) or hotspot IP (hotspot).
+        password: Hotspot password (hotspot mode only).
+        web_port: Flask web server port.
+    """
+    W = config.DISPLAY_WIDTH
+    H = config.DISPLAY_HEIGHT
+
+    img = Image.new("RGB", (W, H), WHITE)
+    draw = ImageDraw.Draw(img)
+
+    font = _load_font(16, "sans")
+    line_h = 22  # 16pt at standard spacing
+
+    # ── Header bar ─────────────────────────────────────────────────────────
+    header_h = 28
+    draw.rectangle([0, 0, W, header_h], fill=BLACK)
+    draw.text((16, 6), "WiFi Setup", font=font, fill=WHITE)
+    mode_label = {"online": "Online", "hotspot": "Hotspot", "no_nmcli": "Unavailable"}.get(mode, mode)
+    mw = font.getlength(mode_label)
+    draw.text((W - mw - 16, 6), mode_label, font=font, fill=WHITE)
+
+    y = header_h + 14
+
+    # ── Status block ────────────────────────────────────────────────────────
+    if mode == "online":
+        draw.text((16, y), f"Connected: {ssid}", font=font, fill=BLACK)
+        y += line_h
+        url = f"http://{ip}:{web_port}/wifi"
+        draw.text((16, y), url, font=font, fill=BLACK)
+        y += line_h + 8
+    elif mode == "hotspot":
+        draw.text((16, y), f"Hotspot active: {ssid}", font=font, fill=BLACK)
+        y += line_h
+        draw.text((16, y), f"Password: {password}", font=font, fill=BLACK)
+        y += line_h + 8
+        url = f"http://{ip}:{web_port}/wifi"
+    else:  # no_nmcli
+        draw.text((16, y), "NetworkManager not available", font=font, fill=BLACK)
+        y += line_h
+        url = ""
+
+    # ── Instructions ────────────────────────────────────────────────────────
+    draw.line([0, y, W, y], fill=LIGHT_GRAY, width=1)
+    y += 10
+
+    if mode == "online":
+        draw.text((16, y), "Visit the URL above on your phone or laptop", font=font, fill=BLACK)
+        y += line_h
+        draw.text((16, y), "to scan for networks and change your connection.", font=font, fill=BLACK)
+        y += line_h + 8
+    elif mode == "hotspot":
+        draw.text((16, y), f"1. Connect your phone to \"{ssid}\"", font=font, fill=BLACK)
+        y += line_h
+        draw.text((16, y), f"   Password: {password}", font=font, fill=BLACK)
+        y += line_h
+        draw.text((16, y), f"2. Visit:  http://{ip}:{web_port}/wifi", font=font, fill=BLACK)
+        y += line_h + 8
+    else:
+        draw.text((16, y), "Install NetworkManager to enable WiFi", font=font, fill=BLACK)
+        y += line_h
+        draw.text((16, y), "configuration from this menu.", font=font, fill=BLACK)
+        y += line_h + 8
+
+    # ── QR code ─────────────────────────────────────────────────────────────
+    if url:
+        qr_size = 256
+        qr = _render_qr(url, qr_size)
+        qr_x = (W - qr_size) // 2
+        if qr:
+            img.paste(qr, (qr_x, y))
+        else:
+            draw.rectangle([qr_x, y, qr_x + qr_size, y + qr_size], fill=LIGHT_GRAY)
+            draw.text((qr_x + 20, y + qr_size // 2 - 8), "QR unavailable", font=font, fill=BLACK)
+        y += qr_size + 14
+
+    # ── Button hints ─────────────────────────────────────────────────────────
+    if mode == "hotspot":
+        draw.text((16, y), "SELECT \u2192 stop hotspot", font=font, fill=BLACK)
+        y += line_h
+    draw.text((16, y), "BACK \u2192 return to Settings", font=font, fill=BLACK)
+
+    return img
+
+
 def _draw_status_bar(
     draw: ImageDraw.ImageDraw,
     W: int,
