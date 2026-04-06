@@ -530,7 +530,7 @@ Each state owns a slice of the App's instance state:
 ┌──────────────────────────────────────────────────────────────┐
 │                                                              │
 │                                                              │
-│                   pibook.jpg                                 │
+│               images/pibook.jpg                              │
 │            (scaled to display width,                         │
 │             top ~72% of screen)                              │
 │                                                              │
@@ -545,7 +545,11 @@ Each state owns a slice of the App's instance state:
 └──────────────────────────────────────────────────────────────┘
 ```
 
-**Splash image (`pibook.jpg`):** Place a JPEG named `pibook.jpg` in the project root directory. It is scaled to the full display width (480 px) while preserving its aspect ratio, and the top portion is shown — the image is cropped at `display_height − 220 px` (580 px on the default 480×800 portrait canvas). The bottom 220 px are reserved for the text strip. If the file is missing the text strip still renders on a white background.
+**Splash image:** The home screen image is configured via `images.splash` in `settings.yaml` (default: `images/pibook.jpg`). It is scaled to the full display width (480 px) while preserving its aspect ratio, and the top portion is shown — the image is cropped at `display_height − 220 px` (580 px on the default 480×800 portrait canvas). The bottom 220 px are reserved for the text strip. If the file is missing the text strip still renders on a white background.
+
+**Sleep image:** The sleep screen image is configured via `images.sleep` in `settings.yaml` (default: `images/sleep.jpg`). It is scaled to fill the entire display (center-cropped to fit). If the file is missing the screen shows solid black.
+
+All images (except book thumbnails) are stored in the `images/` directory at the project root. Paths in `settings.yaml` may be relative to the project root or absolute.
 
 **Bottom text strip layout (580–800 px):**
 
@@ -1030,7 +1034,9 @@ ePaper/
 ├── README.md                       This file
 ├── requirements.txt                Python package dependencies
 ├── setup.sh                        One-time system setup script
-├── pibook.jpg                      Home screen splash image (scaled to display width)
+├── images/                         Display images (splash, sleep, etc.)
+│   ├── pibook.jpg                  Home screen splash image (scaled to display width)
+│   └── sleep.jpg                   Sleep screen image (scaled to fill display)
 │
 ├── config/
 │   └── settings.yaml               User-editable configuration

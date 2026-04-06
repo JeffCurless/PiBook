@@ -249,6 +249,35 @@ def render_list_screen(
     return img
 
 
+def render_sleep_screen() -> Image.Image:
+    """Render the sleep screen.
+
+    Displays the configured sleep image scaled to fill the entire display.
+    If the file is missing or unreadable the screen is filled solid black.
+    """
+    W, H = config.DISPLAY_WIDTH, config.DISPLAY_HEIGHT
+    canvas = Image.new("RGB", (W, H), BLACK)
+
+    sleep_path = config.resolve_image_path("sleep")
+    if sleep_path.exists():
+        try:
+            img = Image.open(str(sleep_path)).convert("RGB")
+            # Scale to fill the display, preserving aspect ratio (crop if needed)
+            scale = max(W / img.width, H / img.height)
+            new_w = int(img.width * scale)
+            new_h = int(img.height * scale)
+            img = img.resize((new_w, new_h), Image.LANCZOS)
+            # Center-crop to exact display size
+            x_off = (new_w - W) // 2
+            y_off = (new_h - H) // 2
+            img = img.crop((x_off, y_off, x_off + W, y_off + H))
+            canvas.paste(img, (0, 0))
+        except Exception as e:
+            log.warning("Could not load sleep image: %s", e)
+
+    return canvas
+
+
 def render_home_screen(
     recent_title: str = "",
     web_ip: str = "",
@@ -256,10 +285,9 @@ def render_home_screen(
 ) -> Image.Image:
     """Render the home/splash screen.
 
-    Top portion: pibook.jpg scaled to display width (cropped to fit).
+    Top portion: configured splash image scaled to display width (cropped to fit).
     Bottom strip (~220px): continue-reading hint, button guide, WiFi info.
     """
-    import os
     W = config.DISPLAY_WIDTH
     H = config.DISPLAY_HEIGHT
     TEXT_STRIP = 220          # pixels reserved at the bottom for text
@@ -272,10 +300,10 @@ def render_home_screen(
     hint_font = _load_font(14, "sans")
 
     # ── Splash image ─────────────────────────────────────────────────────────
-    splash_path = str(config.PROJECT_ROOT / "pibook.jpg")
-    if os.path.exists(splash_path):
+    splash_path = config.resolve_image_path("splash")
+    if splash_path.exists():
         try:
-            splash = Image.open(splash_path).convert("RGB")
+            splash = Image.open(str(splash_path)).convert("RGB")
             # Scale to full display width, preserve aspect ratio
             scale = W / splash.width
             scaled_h = int(splash.height * scale)

@@ -8,6 +8,7 @@ PROJECT_ROOT = Path(__file__).parent.parent
 CONFIG_FILE = PROJECT_ROOT / "config" / "settings.yaml"
 ASSETS_DIR = PROJECT_ROOT / "assets"
 FONTS_DIR = ASSETS_DIR / "fonts"
+IMAGES_DIR = PROJECT_ROOT / "images"
 
 # Font paths (Liberation fonts ship with most Debian/Ubuntu systems)
 FONT_SERIF = FONTS_DIR / "LiberationSerif-Regular.ttf"
@@ -104,6 +105,22 @@ def resolve_font(family: str = "serif", bold: bool = False) -> str:
         if os.path.exists(path):
             return path
     raise RuntimeError("No suitable font found. Install fonts-liberation: sudo apt install fonts-liberation")
+
+
+def resolve_image_path(key: str) -> Path:
+    """Return an absolute Path for a configured image file.
+
+    The value in settings.yaml may be:
+      - A relative path (e.g. "images/sleep.jpg") — resolved from the project root
+      - An absolute path (e.g. "/home/pi/custom.jpg") — used as-is
+
+    If the key is not configured, defaults to IMAGES_DIR/<key>.jpg.
+    """
+    value = get("images", key, "")
+    if not value:
+        return IMAGES_DIR / f"{key}.jpg"
+    p = Path(value)
+    return p if p.is_absolute() else PROJECT_ROOT / p
 
 
 # Shortcuts for commonly used values
