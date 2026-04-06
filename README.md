@@ -469,7 +469,7 @@ In image mode, `get_page()` renders the document page to a PIL Image using PyMuP
 
 ### 6.1 State Machine
 
-The application is modeled as an explicit finite state machine in `src/ui/app.py`. The `State` enum has five values:
+The application is modeled as an explicit finite state machine in `src/ui/app.py`. The `State` enum has seven values:
 
 ```
                     ┌─────────┐
@@ -489,7 +489,18 @@ The application is modeled as an explicit finite state machine in `src/ui/app.py
          BACK from HOME:            │
               ┌──────────┐          │
               │ SETTINGS │──────────┘
-              └──────────┘
+              └────┬─────┘
+                   │ SELECT on Font item
+                   ▼
+            ┌──────────────┐
+            │ FONT_PREVIEW │ ──BACK──► SETTINGS (applies change)
+            └──────────────┘
+
+                   │ SELECT on WiFi item
+                   ▼
+            ┌────────────┐
+            │ WIFI_SETUP │ ──BACK──► SETTINGS
+            └────────────┘
 
     From any non-SLEEP state:
          POWER short ──► SLEEP ──► (previous state) via any button press
@@ -504,7 +515,9 @@ Each state owns a slice of the App's instance state:
 |-------|----------------|
 | LIBRARY | `_books` (list), `_lib_cursor` (int) |
 | READER | `_reader`, `_meta`, `_page_index`, `_total_pages`, `_current_book_id` |
-| SETTINGS | `_settings_cursor`, `_font_size`, `_usb_mode`, `_web_ip` |
+| SETTINGS | `_settings_cursor`, `_font_size`, `_font_family`, `_usb_mode`, `_web_ip` |
+| FONT_PREVIEW | `_preview_font_size`, `_preview_font_family` |
+| WIFI_SETUP | `_wifi_mode`, `_wifi_ssid`, `_wifi_ip`, `_wifi_password` |
 | SLEEP | `_prev_state` (to restore on wake) |
 
 **Thread safety:** Every public button callback (`on_prev`, `on_next`, `on_select`, `on_back`) acquires `self._lock` before calling the private `_handle_*` method. `on_power_short` and `on_power_long` also acquire the lock. This makes the state machine safe to call from gpiozero's internal event threads.
@@ -601,36 +614,112 @@ Up to 8 items are shown at a time. A sliding window keeps the selected item visi
 │ Settings                                                     │
 ├──────────────────────────────────────────────────────────────┤
 │ ┌──────────────────────────────────────────────────────────┐ │
-│ │ Font Size: 20                                            │ │
-│ │ SELECT to cycle                                          │ │
+│ │ Font: 20pt • Serif                                       │ │
+│ │ SELECT to configure                                      │ │
 │ └──────────────────────────────────────────────────────────┘ │
 │   USB Mode: OFF                                              │
 │   SELECT to toggle                                           │
 │                                                              │
 │   WiFi: 10.0.0.5                                             │
-│   http://10.0.0.5:8080                                       │
+│   SELECT to configure                                        │
 │                                                              │
 │   Rescan Library                                             │
 │   Find new books                                             │
 └──────────────────────────────────────────────────────────────┘
 ```
 
+**Font Preview Screen**
+
+Accessed by selecting the Font item in Settings. Changes are applied when the user presses BACK.
+
+```
+┌──────────────────────────────────────────────────────────────┐
+│ Font Preview                              Serif  20pt        │  ← black header
+├──────────────────────────────────────────────────────────────┤
+│                                                              │
+│  PiBook                                                      │  ← heading (bold, larger)
+│                                                              │
+│  A full-featured, open source eReader built on a Raspberry   │
+│  Pi Zero 2 W and a Pimoroni Inky Impression 7.3" ePaper      │
+│  display. Designed as a community alternative to             │
+│  proprietary devices like the Kindle — hackable,             │
+│  extensible, and free.                                       │
+│                                                              │
+│  A comfortable font makes long reading sessions effortless.  │
+│  …                                                           │
+│                                                              │
+├──────────────────────────────────────────────────────────────┤
+│ PREV/NEXT: change size  SELECT: toggle Serif/Sans            │
+│ BACK: apply and return                                       │
+└──────────────────────────────────────────────────────────────┘
+```
+
+**WiFi Setup Screen**
+
+Accessed by selecting the WiFi item in Settings. Two modes:
+
+*Online mode* (device already connected to a network):
+
+```
+┌──────────────────────────────────────────────────────────────┐
+│ WiFi Setup                                           Online  │  ← black header
+├──────────────────────────────────────────────────────────────┤
+│                                                              │
+│  Connected: MyNetwork                                        │
+│  http://10.0.0.5:8080/wifi                                   │
+│                                                              │
+│  Visit the URL above on your phone or laptop                 │
+│  to change networks.                                         │
+│                                                              │
+│  ┌────────────────────┐                                      │
+│  │   [QR code image]  │  ← 256×256 QR code                  │
+│  └────────────────────┘                                      │
+│                                                              │
+│  BACK → return to Settings                                   │
+└──────────────────────────────────────────────────────────────┘
+```
+
+*Hotspot mode* (device not connected; Pi broadcasts "PiBook-Setup"):
+
+```
+┌──────────────────────────────────────────────────────────────┐
+│ WiFi Setup                                          Hotspot  │  ← black header
+├──────────────────────────────────────────────────────────────┤
+│                                                              │
+│  Hotspot active: PiBook-Setup                                │
+│  Password: pibook123                                         │
+│                                                              │
+│  1. Connect your phone to 'PiBook-Setup'                     │
+│     pw: pibook123                                            │
+│  2. Visit: http://10.42.0.1:8080/wifi                        │
+│                                                              │
+│  ┌────────────────────┐                                      │
+│  │   [QR code image]  │  ← QR code for http://10.42.0.1:... │
+│  └────────────────────┘                                      │
+│                                                              │
+│  SELECT → stop hotspot                                       │
+│  BACK → stop hotspot and return to Settings                  │
+└──────────────────────────────────────────────────────────────┘
+```
+
+The web page at `/wifi` lets the user scan for networks, select one, enter a password, and connect. NetworkManager persists the credentials so the device reconnects automatically after reboot. Once connected the hotspot is torn down automatically.
+
 ### 6.3 Button Behavior
 
-| Button | HOME | LIBRARY | READER | SETTINGS | SLEEP |
-|--------|------|---------|--------|----------|-------|
-| PREV | — | Scroll up | Previous page | Scroll up | Wake |
-| NEXT | Open last-read book | Scroll down | Next page | Scroll down | Wake |
-| SELECT | Open library | Open book | Cycle font size | Execute action | Wake |
-| BACK | Open settings | Return to home | Return to library | Return to home | Wake |
-| POWER (short) | Sleep | Sleep | Sleep | Sleep | Wake |
-| POWER (long) | Shutdown | Shutdown | Shutdown | Shutdown | Shutdown |
+| Button | HOME | LIBRARY | READER | SETTINGS | FONT_PREVIEW | WIFI_SETUP | SLEEP |
+|--------|------|---------|--------|----------|--------------|------------|-------|
+| PREV | — | Scroll up | Previous page | Scroll up | Decrease font size | — | Wake |
+| NEXT | Open last-read book | Scroll down | Next page | Scroll down | Increase font size | — | Wake |
+| SELECT | Open library | Open book | Cycle font size | Execute action | Toggle Serif/Sans | Stop hotspot (hotspot mode) | Wake |
+| BACK | Open settings | Return to home | Return to library | Return to home | Apply & return to Settings | Stop hotspot & return to Settings | Wake |
+| POWER (short) | Sleep | Sleep | Sleep | Sleep | Sleep | Sleep | Wake |
+| POWER (long) | Shutdown | Shutdown | Shutdown | Shutdown | Shutdown | Shutdown | Shutdown |
 
 **Wake from sleep:** Any button press wakes the device and resumes the previous state. The button's normal action is not performed on the wake press — it is consumed solely to wake.
 
-**Font size cycling** (SELECT in reader or Font Size item in Settings): steps through `[16, 18, 20, 22, 24, 28]` pt. On each change the book is immediately re-paginated at the new size, the page cache is cleared, and the saved font size for that book is updated in the database so it is remembered on next open.
+**Font preview:** Selecting the Font item in Settings opens a live preview screen. PREV/NEXT cycle through font sizes `[16, 18, 20, 22, 24, 28]` pt; SELECT toggles between Serif and Sans families. Changes are not applied until BACK is pressed, at which point the book is immediately re-paginated at the new settings, the page cache is cleared, and both the font size and font family are saved persistently.
 
-**Per-book font size:** Each book remembers the font size it was last read at. Switching between books with different preferred sizes works automatically.
+**Per-book font preferences:** Each book independently remembers the font size and font family it was last read at. Opening a book restores its saved preferences automatically, repaginating if they differ from the current global settings.
 
 ---
 
@@ -656,6 +745,7 @@ CREATE TABLE reading_state (
     book_id     INTEGER PRIMARY KEY REFERENCES books(id) ON DELETE CASCADE,
     page_index  INTEGER NOT NULL DEFAULT 0,    -- 0-based display page index
     font_size   INTEGER NOT NULL DEFAULT 0,    -- last-used font size (0 = use config default)
+    font_family TEXT    NOT NULL DEFAULT '',   -- last-used font family ("serif"/"sans"; "" = use config default)
     last_read   TEXT    NOT NULL               -- ISO 8601 UTC timestamp
 );
 ```
@@ -702,7 +792,7 @@ On book open, `get_reading_state(book_id)` returns both `page_index` and `font_s
 
 `src/transfer/web_server.py` runs a Flask application in a background daemon thread on port 8080. It starts automatically with the application and requires no user configuration beyond being connected to WiFi.
 
-**API endpoints:**
+**API endpoints — library management:**
 
 | Method | Path | Description |
 |--------|------|-------------|
@@ -712,7 +802,22 @@ On book open, `get_reading_state(book_id)` returns both `page_index` and `font_s
 | `GET` | `/api/download/<id>` | Download a book by ID |
 | `DELETE` | `/api/books/<id>` | Delete a book and remove its file |
 
-The HTML page is rendered from an inline template string (no external template files needed) and includes a JavaScript client that uses `fetch()` to call the JSON API. This avoids a full page reload on upload or delete.
+**API endpoints — WiFi configuration (`/wifi`):**
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/wifi` | HTML WiFi setup page (browser-facing) |
+| `GET` | `/wifi/scan` | JSON array of nearby networks `[{ssid, signal, security, connected}]` |
+| `GET` | `/wifi/status` | JSON status of the latest connection attempt |
+| `POST` | `/wifi/connect` | `{ssid, password}` — connect to a network (async; poll `/wifi/status`) |
+| `POST` | `/wifi/hotspot/start` | Start the "PiBook-Setup" hotspot AP |
+| `POST` | `/wifi/hotspot/stop` | Stop the hotspot |
+
+All `/wifi` routes return HTTP 503 if NetworkManager (`nmcli`) is not available on the system.
+
+The WiFi page auto-scans on load, presents a dropdown of detected networks, and polls `/wifi/status` every 2 seconds after a connect attempt. On success the hotspot is torn down automatically and the device IP on the new network is displayed.
+
+The HTML pages are rendered from inline template strings (no external template files needed) and include a JavaScript client that uses `fetch()` to call the JSON API. This avoids a full page reload on upload or delete.
 
 **Device IP discovery:** The web server detects its own IP by connecting a UDP socket to `8.8.8.8` and reading the local address — this trick works without actually sending any data and works correctly when multiple network interfaces are present.
 
