@@ -4,6 +4,7 @@ Handles chapter-level navigation, TOC extraction, and metadata.
 Text is extracted per-chapter then paginated into display-sized pages.
 """
 
+import json
 import logging
 import io
 from typing import Optional
@@ -30,6 +31,16 @@ _H4 = "\x00H4\x00"
 _HEADING_TAGS = {"h1": _H1, "h2": _H2, "h3": _H3, "h4": _H4}
 # Font-size delta (points) per heading level — must match renderer._HEADING_DELTAS
 _HEADING_DELTAS = {_H1: 8, _H2: 5, _H3: 3, _H4: 1}
+
+# Table block sentinel — the entire table is serialized as a single JSON
+# paragraph so the paginator and renderer treat it as an atomic unit.
+# Format: _TABLE_BLOCK + json.dumps({"headers": [...], "rows": [[...], ...]})
+_TABLE_BLOCK = "\x00TABLE\x00"
+
+# Table layout constants — shared between paginator (height estimation) and
+# renderer (drawing), so page-break decisions match what actually gets drawn.
+_TABLE_FONT_SCALE = 0.80   # monospace pt = body_size * this
+_TABLE_CELL_PAD_Y = 5      # vertical padding inside each cell (pixels)
 
 
 class EPUBReader(BookReader):
@@ -262,8 +273,9 @@ def _paginate_paragraphs(paragraphs: list[str]) -> list[list[str]]:
     while queue:
         original = queue.popleft()
 
-        # Detect heading sentinel (all sentinels start with NUL byte)
+        # Detect heading / table sentinels (all start with NUL byte)
         heading_delta = None
+        is_table_block = False
         para = original
         if original and original[0] == "\x00":
             for sentinel, delta in _HEADING_DELTAS.items():
@@ -271,6 +283,9 @@ def _paginate_paragraphs(paragraphs: list[str]) -> list[list[str]]:
                     para = original[len(sentinel):]
                     heading_delta = delta
                     break
+            else:
+                if original.startswith(_TABLE_BLOCK):
+                    is_table_block = True
 
         if para == _PAGE_BREAK:
             if current_page:
@@ -279,7 +294,18 @@ def _paginate_paragraphs(paragraphs: list[str]) -> list[list[str]]:
                 current_h = 0
             continue
 
-        if not para.strip():
+        if is_table_block:
+            # Estimate table height: (header + data rows) × row_h.
+            # Uses the same constants as renderer._draw_table for accuracy.
+            try:
+                tdata = json.loads(original[len(_TABLE_BLOCK):])
+                n_rows = len(tdata.get("rows", [])) + (1 if tdata.get("headers") else 0)
+            except Exception:
+                n_rows = 3
+            mono_pt = max(8, int(font_size * _TABLE_FONT_SCALE))
+            row_h = int(mono_pt * line_spacing) + 2 * _TABLE_CELL_PAD_Y
+            para_h = n_rows * row_h + gap_h
+        elif not para.strip():
             para_h = blank_h
         elif font is not None:
             n_lines = _count_wrapped_lines(para, font, usable_w, word_cache)
@@ -302,8 +328,8 @@ def _paginate_paragraphs(paragraphs: list[str]) -> list[list[str]]:
             # Fits on current page (or page is empty — must take it regardless)
             current_page.append(original)  # preserve sentinel prefix for renderer
             current_h += para_h
-        elif heading_delta is not None:
-            # Don't split headings across pages — flush and retry on fresh page
+        elif heading_delta is not None or is_table_block:
+            # Don't split headings or table blocks across pages — flush and retry
             pages.append(current_page)
             current_page = []
             current_h = 0

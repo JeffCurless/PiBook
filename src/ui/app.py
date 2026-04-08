@@ -265,7 +265,12 @@ class App:
         self._goto_settings()
 
     def _goto_wifi_setup(self) -> None:
-        """Enter WiFi setup screen; starts hotspot if not currently connected."""
+        """Enter WiFi setup screen; starts hotspot if not reachable on the network.
+
+        "Connected" means NM has an active association AND the device has a
+        routable IP (not loopback).  If either is missing we start hotspot mode
+        so the user can reach the web setup page from their phone.
+        """
         from transfer import wifi_manager
         if not wifi_manager.is_available():
             self._wifi_mode = "no_nmcli"
@@ -274,7 +279,9 @@ class App:
             self._wifi_password = ""
         else:
             status = wifi_manager.get_status()
-            if status["connected"] and not status["hotspot"]:
+            has_real_ip = status["ip"] not in ("", "127.0.0.1")
+            truly_online = status["connected"] and has_real_ip and not status["hotspot"]
+            if truly_online:
                 self._wifi_mode = "online"
                 self._wifi_ssid = status["ssid"]
                 self._wifi_ip = status["ip"]
@@ -406,7 +413,7 @@ class App:
         return [
             {"title": f"Font: {self._font_size}pt \u2022 {self._font_family.title()}", "subtitle": "SELECT to preview/change", "action": self._goto_font_preview},
             {"title": f"USB Mode: {'ON' if self._usb_mode else 'OFF'}", "subtitle": "SELECT to toggle", "action": toggle_usb},
-            {"title": f"WiFi: {self._web_ip or 'Not connected'}", "subtitle": "SELECT to configure", "action": self._goto_wifi_setup},
+            {"title": f"WiFi: {self._web_ip if self._web_ip not in ('', '127.0.0.1') else 'Not connected'}", "subtitle": "SELECT to configure", "action": self._goto_wifi_setup},
             {"title": "Rescan Library", "subtitle": "Find new books", "action": rescan},
         ]
 

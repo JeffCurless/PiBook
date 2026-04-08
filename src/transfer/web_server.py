@@ -136,6 +136,8 @@ _WIFI_HTML = """<!DOCTYPE html>
   body { font-family: sans-serif; max-width: 600px; margin: 2rem auto; padding: 0 1rem; background: #f5f5f5; }
   h1 { color: #222; }
   .card { background: #fff; border-radius: 8px; padding: 1.5rem; margin-bottom: 1.5rem; }
+  .current { font-size: .95rem; color: #333; }
+  .current strong { color: #155724; }
   label { display: block; margin-bottom: .4rem; font-weight: bold; }
   select, input[type=password], input[type=text] {
     width: 100%; padding: .5rem; border: 1px solid #ccc; border-radius: 4px;
@@ -151,56 +153,44 @@ _WIFI_HTML = """<!DOCTYPE html>
   .ok   { background: #d4edda; color: #155724; }
   .err  { background: #f8d7da; color: #721c24; }
   .info { background: #d1ecf1; color: #0c5460; }
-  .refresh { float: right; font-size: .85rem; cursor: pointer; color: #0066cc; text-decoration: underline; background: none; border: none; padding: 0; }
+  .divider { text-align: center; color: #999; font-size: .9rem; margin: .75rem 0 1rem; }
+  .hint { font-size: .82rem; color: #666; margin: -.5rem 0 1rem; }
 </style>
 </head>
 <body>
 <h1>PiBook WiFi Setup</h1>
+
 <div class="card">
-  <label for="network">
-    Select Network
-    <button class="refresh" onclick="scanNetworks()">Refresh</button>
-  </label>
-  <select id="network"><option>Scanning&hellip;</option></select>
+  <div class="current" id="current-info">Checking connection&hellip;</div>
+</div>
+
+<div class="card">
+  <div id="saved-section" style="display:none">
+    <label for="saved-network">Saved Networks</label>
+    <select id="saved-network" onchange="onSavedChange()">
+      <option value="">&#8212; select a saved network &#8212;</option>
+    </select>
+    <p class="hint" id="saved-hint" style="display:none">
+      Stored credentials will be used. Enter a new password below only to update them.
+    </p>
+    <div class="divider" id="divider">&#8212; or connect to a new network &#8212;</div>
+  </div>
+
+  <label for="manual-ssid">Network Name (SSID)</label>
+  <input type="text" id="manual-ssid" placeholder="Type SSID" oninput="onManualInput()">
+
   <label for="password">Password</label>
   <div class="pw-row">
     <input type="password" id="password" placeholder="Leave blank for open networks">
     <label><input type="checkbox" onchange="document.getElementById('password').type=this.checked?'text':'password'"> Show</label>
   </div>
+
   <button id="connect-btn" onclick="connectNetwork()">Connect</button>
-  <div id="status" class="status info">Loading networks&hellip;</div>
+  <div id="status" class="status info">Loading&hellip;</div>
 </div>
+
 <script>
 let pollTimer = null;
-
-async function scanNetworks() {
-  const sel = document.getElementById('network');
-  sel.innerHTML = '<option>Scanning\u2026</option>';
-  setStatus('Scanning for networks\u2026', 'info');
-  try {
-    const res = await fetch('/wifi/scan');
-    if (!res.ok) { throw new Error(await res.text()); }
-    const nets = await res.json();
-    sel.innerHTML = '';
-    if (!nets.length) {
-      sel.innerHTML = '<option>No networks found</option>';
-      setStatus('No networks found. Try refreshing.', 'info');
-      return;
-    }
-    nets.forEach(n => {
-      const opt = document.createElement('option');
-      opt.value = n.ssid;
-      const lock = n.security ? ' \U0001F512' : '';
-      opt.textContent = n.ssid + ' (' + n.signal + '%)' + lock + (n.connected ? ' \u2713' : '');
-      if (n.connected) opt.selected = true;
-      sel.appendChild(opt);
-    });
-    setStatus(nets.length + ' network(s) found.', 'info');
-  } catch(e) {
-    sel.innerHTML = '<option>Scan failed</option>';
-    setStatus('Scan failed: ' + e.message, 'err');
-  }
-}
 
 function setStatus(msg, cls) {
   const el = document.getElementById('status');
@@ -208,25 +198,94 @@ function setStatus(msg, cls) {
   el.className = 'status ' + cls;
 }
 
+async function loadCurrentStatus() {
+  try {
+    const res = await fetch('/wifi/current');
+    const data = await res.json();
+    const el = document.getElementById('current-info');
+    if (data.connected) {
+      el.innerHTML = 'Currently connected to <strong>' + data.ssid + '</strong> &mdash; ' + data.ip;
+    } else {
+      el.textContent = 'Not connected.';
+    }
+  } catch(e) {
+    document.getElementById('current-info').textContent = 'Status unavailable.';
+  }
+}
+
+async function loadSavedProfiles() {
+  try {
+    const res = await fetch('/wifi/profiles');
+    if (!res.ok) return;
+    const profiles = await res.json();
+    if (!profiles.length) return;
+    const sel = document.getElementById('saved-network');
+    profiles.forEach(name => {
+      const opt = document.createElement('option');
+      opt.value = name;
+      opt.textContent = name;
+      sel.appendChild(opt);
+    });
+    document.getElementById('saved-section').style.display = '';
+    setStatus('Select a saved network or enter a new SSID below.', 'info');
+  } catch(e) { /* saved profiles not critical */ }
+}
+
+function onSavedChange() {
+  const saved = document.getElementById('saved-network').value;
+  const hint = document.getElementById('saved-hint');
+  if (saved) {
+    document.getElementById('manual-ssid').value = '';
+    hint.style.display = '';
+  } else {
+    hint.style.display = 'none';
+  }
+}
+
+function onManualInput() {
+  if (document.getElementById('manual-ssid').value) {
+    document.getElementById('saved-network').value = '';
+    document.getElementById('saved-hint').style.display = 'none';
+  }
+}
+
+function getSsidAndMode() {
+  const manual = document.getElementById('manual-ssid').value.trim();
+  if (manual) return { ssid: manual, saved: false };
+  const saved = document.getElementById('saved-network').value;
+  if (saved) return { ssid: saved, saved: true };
+  return null;
+}
+
 async function connectNetwork() {
-  const ssid = document.getElementById('network').value;
-  if (!ssid || ssid.endsWith('\u2026') || ssid === 'No networks found' || ssid === 'Scan failed') {
-    setStatus('Please select a network first.', 'err');
+  const sel = getSsidAndMode();
+  if (!sel) {
+    setStatus('Enter an SSID or select a saved network.', 'err');
     return;
   }
   const password = document.getElementById('password').value;
   document.getElementById('connect-btn').disabled = true;
-  setStatus('Connecting to \u201c' + ssid + '\u201d\u2026', 'info');
+  setStatus('Connecting to \u201c' + sel.ssid + '\u201d\u2026', 'info');
 
   try {
-    await fetch('/wifi/connect', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({ssid: ssid, password: password})
-    });
+    if (sel.saved && !password) {
+      // Use stored credentials
+      await fetch('/wifi/connect-saved', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({profile: sel.ssid})
+      });
+    } else {
+      // New credentials (new network or updating password)
+      await fetch('/wifi/connect', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ssid: sel.ssid, password: password})
+      });
+    }
   } catch(e) { /* ignore — server may be temporarily unreachable */ }
 
-  // Poll /wifi/status every 2 seconds for up to 30 seconds
+  // Poll /wifi/status every 2s for up to 30s
   let attempts = 0;
   if (pollTimer) clearInterval(pollTimer);
   pollTimer = setInterval(async () => {
@@ -236,8 +295,9 @@ async function connectNetwork() {
       const data = await res.json();
       if (data.status === 'ok') {
         clearInterval(pollTimer);
-        setStatus('\u2713 Connected to \u201c' + data.ssid + '\u201d.  New address: http://' + data.ip + ':{{ port }}/  \u2014 Reconnect your device to \u201c' + data.ssid + '\u201d to continue.', 'ok');
+        setStatus('\u2713 Connected to \u201c' + data.ssid + '\u201d.  New address: http://' + data.ip + ':{{ port }}/  \u2014 Reconnect your device to continue.', 'ok');
         document.getElementById('connect-btn').disabled = false;
+        loadCurrentStatus();
       } else if (data.status === 'error') {
         clearInterval(pollTimer);
         setStatus('Connection failed: ' + (data.message || 'Unknown error'), 'err');
@@ -248,7 +308,6 @@ async function connectNetwork() {
         document.getElementById('connect-btn').disabled = false;
       }
     } catch(e) {
-      // Fetch failed — likely because the hotspot just went down after a successful connect
       if (attempts >= 3) {
         clearInterval(pollTimer);
         setStatus('Network changed. If connecting via hotspot, reconnect to your home network and check http://[new-ip]:{{ port }}/', 'info');
@@ -258,7 +317,9 @@ async function connectNetwork() {
   }, 2000);
 }
 
-scanNetworks();
+loadCurrentStatus();
+loadSavedProfiles();
+setStatus('Enter an SSID or select a saved network below.', 'info');
 </script>
 </body>
 </html>
@@ -360,6 +421,18 @@ def create_app(
             return "<h2>NetworkManager not available on this device.</h2>", 503
         return render_template_string(_WIFI_HTML, port=config.WEB_PORT)
 
+    @app.route("/wifi/current")
+    def wifi_current():
+        if wifi_mgr is None or not wifi_mgr.is_available():
+            return _wifi_unavailable()
+        return jsonify(wifi_mgr.get_status())
+
+    @app.route("/wifi/profiles")
+    def wifi_profiles():
+        if wifi_mgr is None or not wifi_mgr.is_available():
+            return _wifi_unavailable()
+        return jsonify(wifi_mgr.get_saved_profiles())
+
     @app.route("/wifi/scan")
     def wifi_scan():
         if wifi_mgr is None or not wifi_mgr.is_available():
@@ -389,6 +462,24 @@ def create_app(
                     on_wifi_connected(new_ip)
 
         wifi_mgr.connect_async(ssid, password, _on_done)
+        return jsonify({"status": "connecting"}), 202
+
+    @app.route("/wifi/connect-saved", methods=["POST"])
+    def wifi_connect_saved():
+        if wifi_mgr is None or not wifi_mgr.is_available():
+            return _wifi_unavailable()
+        data = request.get_json(silent=True) or {}
+        profile = str(data.get("profile", "")).strip()
+        if not profile:
+            return jsonify({"error": "profile required"}), 400
+
+        def _on_done(new_ip):
+            if new_ip:
+                wifi_mgr.stop_hotspot()
+                if on_wifi_connected:
+                    on_wifi_connected(new_ip)
+
+        wifi_mgr.connect_saved_async(profile, _on_done)
         return jsonify({"status": "connecting"}), 202
 
     @app.route("/wifi/hotspot/start", methods=["POST"])

@@ -18,6 +18,10 @@ _FORMAT_MAP = {
     ".html": "txt_reader.TXTReader",
     ".htm":  "txt_reader.TXTReader",
     ".rtf":  "rtf_reader.RTFReader",
+    ".md":       "md_reader.MDReader",
+    ".markdown": "md_reader.MDReader",
+    ".mdown":    "md_reader.MDReader",
+    ".mkd":      "md_reader.MDReader",
 }
 
 SUPPORTED_EXTENSIONS = set(_FORMAT_MAP.keys())

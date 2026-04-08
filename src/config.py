@@ -45,6 +45,15 @@ SYSTEM_FONTS_SANS_BOLD = [
     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
 ]
 
+FONT_MONO = FONTS_DIR / "LiberationMono-Regular.ttf"
+SYSTEM_FONTS_MONO = [
+    "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+    "/usr/share/fonts/truetype/liberation2/LiberationMono-Regular.ttf",
+    "/usr/share/fonts/truetype/freefont/FreeMono.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+    "/usr/share/fonts/truetype/courier-prime/CourierPrime-Regular.ttf",
+]
+
 
 # User preference overrides — written at runtime, overlay settings.yaml on startup
 PREFS_PATH = Path(os.path.expanduser("~/.pibook/prefs.yaml"))
@@ -93,7 +102,10 @@ def set(section: str, key: str, value, persist: bool = False) -> None:
 
 def resolve_font(family: str = "serif", bold: bool = False) -> str:
     """Return path to a usable font file for the given family and weight."""
-    if bold:
+    if family == "mono":
+        bundled = FONT_MONO
+        candidates = SYSTEM_FONTS_MONO
+    elif bold:
         candidates = SYSTEM_FONTS_BOLD if family == "serif" else SYSTEM_FONTS_SANS_BOLD
         bundled = FONT_SERIF_BOLD if family == "serif" else FONT_SANS_BOLD
     else:

@@ -4,9 +4,8 @@ Converts book content (text strings or images) into 800×480 PIL Images
 ready to be pushed to the Inky Impression display.
 """
 
-import textwrap
+import json
 import logging
-from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 import config
@@ -24,9 +23,15 @@ PROGRESS_BAR_H = 6
 STATUS_H = 22   # height of the status line at bottom
 
 
-# Heading sentinel prefixes emitted by epub_reader._build_pages().
+# Heading sentinel prefixes emitted by epub_reader._paginate_paragraphs().
 # Font-size delta (points above body size) for each heading level.
 _HEADING_DELTAS = {"\x00H1\x00": 8, "\x00H2\x00": 5, "\x00H3\x00": 3, "\x00H4\x00": 1}
+
+# Table sentinel and layout constants — must match epub_reader._TABLE_* values
+# so the paginator's row-height estimate agrees with what _draw_table draws.
+_TABLE_BLOCK = "\x00TABLE\x00"
+_TABLE_FONT_SCALE = 0.80   # monospace pt = body_size * this
+_TABLE_CELL_PAD_Y = 5      # vertical padding inside each cell (pixels)
 
 
 def _load_font(size: int, family: str = "serif", bold: bool = False) -> ImageFont.FreeTypeFont:
@@ -67,6 +72,74 @@ def _wrap_text(text: str, font: ImageFont.FreeTypeFont, max_width: int) -> list[
     if current_words:
         lines.append(" ".join(current_words))
     return lines or [""]
+
+
+def _draw_table(
+    draw: ImageDraw.ImageDraw,
+    data: dict,
+    mono_font: ImageFont.FreeTypeFont,
+    mx: int,
+    y: int,
+    text_w: int,
+    max_y: int,
+) -> int:
+    """Draw a table grid. Returns y after the table (including a small gap)."""
+    CELL_PAD_X = 7
+    CELL_PAD_Y = _TABLE_CELL_PAD_Y
+
+    headers = data.get("headers", [])
+    rows = data.get("rows", [])
+    all_rows: list[tuple[bool, list[str]]] = (
+        ([(True, headers)] if headers else []) + [(False, r) for r in rows]
+    )
+    if not all_rows:
+        return y
+
+    n_cols = max(len(r) for _, r in all_rows)
+
+    # Measure row height from font metrics
+    bbox = mono_font.getbbox("Ay")
+    char_h = bbox[3] - bbox[1]
+    row_h = char_h + 2 * CELL_PAD_Y
+
+    # Determine column widths: widest content in each column
+    col_widths = []
+    for c in range(n_cols):
+        max_w = 0
+        for _, row in all_rows:
+            cell = row[c] if c < len(row) else ""
+            w = mono_font.getlength(cell)
+            if w > max_w:
+                max_w = w
+        col_widths.append(int(max_w) + 2 * CELL_PAD_X)
+
+    # Scale down proportionally if wider than available text area
+    total_w = sum(col_widths)
+    if total_w > text_w:
+        scale = text_w / total_w
+        col_widths = [max(12, int(w * scale)) for w in col_widths]
+
+    for is_header, row in all_rows:
+        if y + row_h > max_y:
+            break
+
+        bg = BLACK if is_header else WHITE
+        fg = WHITE if is_header else BLACK
+
+        x = mx
+        for c, col_w in enumerate(col_widths):
+            cell = row[c] if c < len(row) else ""
+            # Cell background + border
+            draw.rectangle([x, y, x + col_w, y + row_h], fill=bg, outline=BLACK)
+            # Clip cell text to fit within the column
+            while cell and mono_font.getlength(cell) > col_w - 2 * CELL_PAD_X:
+                cell = cell[:-1]
+            draw.text((x + CELL_PAD_X, y + CELL_PAD_Y), cell, font=mono_font, fill=fg)
+            x += col_w
+
+        y += row_h
+
+    return y + 4  # small gap after table
 
 
 def render_text_page(
@@ -116,16 +189,34 @@ def render_text_page(
     lines_drawn = 0
     paras_clipped = 0
     _hfont_cache: dict = {}  # heading font objects, keyed by pt size (loaded lazily)
+    _mono_font: ImageFont.FreeTypeFont | None = None  # loaded on first table block
 
     for para in paragraphs:
-        # Detect and strip heading sentinel (all sentinels begin with NUL)
+        # Detect and strip heading/table sentinels (all begin with NUL)
         heading_delta = None
+        is_table_block = False
         if para and para[0] == "\x00":
             for sentinel, delta in _HEADING_DELTAS.items():
                 if para.startswith(sentinel):
                     para = para[len(sentinel):]
                     heading_delta = delta
                     break
+            else:
+                if para.startswith(_TABLE_BLOCK):
+                    is_table_block = True
+
+        # ── Table block ───────────────────────────────────────────────────
+        if is_table_block:
+            if _mono_font is None:
+                mono_pt = max(8, int(font_size * _TABLE_FONT_SCALE))
+                _mono_font = _load_font(mono_pt, "mono")
+            try:
+                tdata = json.loads(para[len(_TABLE_BLOCK):])
+            except Exception:
+                tdata = {}
+            y = _draw_table(draw, tdata, _mono_font, mx, y, text_w, H - mb)
+            paras_drawn += 1
+            continue
 
         if heading_delta is not None:
             h_size = font_size + heading_delta

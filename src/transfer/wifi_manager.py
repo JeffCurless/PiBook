@@ -88,15 +88,10 @@ def scan_networks() -> list:
     """
     current_ssid = get_status().get("ssid", "")
 
-    # Request a fresh scan (best-effort — may silently fail on some NM versions)
-    try:
-        subprocess.run(
-            ["nmcli", "dev", "wifi", "rescan", "ifname", "wlan0"],
-            capture_output=True, timeout=10,
-        )
-    except Exception:
-        pass
-
+    # The CYW43438 chip on RPi Zero 2 W cannot scan other channels while
+    # connected; --rescan yes only returns the associated network.  Read
+    # the cached results instead and rely on get_saved_profiles() for
+    # known-network selection.
     results: dict = {}  # keyed by SSID, keep highest signal
     try:
         r = subprocess.run(
@@ -190,6 +185,61 @@ def get_connect_result() -> dict:
     """Return the latest connection attempt result (thread-safe)."""
     with _result_lock:
         return dict(_connect_result)
+
+
+def get_saved_profiles() -> list:
+    """Return saved WiFi connection profile names from NetworkManager.
+
+    Returns list of SSID/profile names that have been connected to before,
+    excluding the PiBook hotspot profile.
+    """
+    profiles = []
+    try:
+        r = subprocess.run(
+            ["nmcli", "-t", "-f", "NAME,TYPE", "con", "show"],
+            capture_output=True, text=True, timeout=5,
+        )
+        for line in r.stdout.splitlines():
+            parts = line.split(":", 1)
+            if len(parts) == 2 and parts[1].strip() == "802-11-wireless":
+                name = parts[0].strip()
+                if name and name != HOTSPOT_CON_NAME:
+                    profiles.append(name)
+    except Exception as e:
+        log.warning("get_saved_profiles failed: %s", e)
+    return profiles
+
+
+def connect_saved_async(profile_name: str,
+                        on_done: Callable[[Optional[str]], None]) -> None:
+    """Bring up a saved NM connection profile in a background thread.
+
+    Uses stored credentials — no password required.
+    Calls on_done(new_ip) on success, on_done(None) on failure.
+    """
+    _set_result({"status": "connecting", "ssid": profile_name})
+
+    def _worker():
+        try:
+            subprocess.run(
+                ["sudo", "nmcli", "con", "up", profile_name, "ifname", "wlan0"],
+                capture_output=True, text=True, timeout=30, check=True,
+            )
+            new_ip = _get_local_ip()
+            _set_result({"status": "ok", "ssid": profile_name, "ip": new_ip})
+            log.info("Connected to saved profile %s, IP=%s", profile_name, new_ip)
+            on_done(new_ip)
+        except subprocess.CalledProcessError as e:
+            msg = e.stderr.strip() if e.stderr else "Connection failed"
+            log.error("nmcli con up failed: %s", msg)
+            _set_result({"status": "error", "ssid": profile_name, "message": msg})
+            on_done(None)
+        except subprocess.TimeoutExpired:
+            log.error("nmcli con up timed out")
+            _set_result({"status": "error", "ssid": profile_name, "message": "Timed out"})
+            on_done(None)
+
+    threading.Thread(target=_worker, daemon=True, name="wifi-connect").start()
 
 
 def start_hotspot() -> bool:
