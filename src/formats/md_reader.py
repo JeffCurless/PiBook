@@ -18,9 +18,24 @@ from .epub_reader import (
     _PAGE_BREAK,
     _H1, _H2, _H3, _H4,
     _TABLE_BLOCK,
+    _ALERT_BLOCK,
 )
 
 log = logging.getLogger(__name__)
+
+# GitHub-flavored Markdown alert types (> [!TYPE] callouts).
+# Rendered as "[! Label]" header + blockquote-indented body.
+_ALERT_META: dict[str, str] = {
+    "NOTE":      "Note",
+    "TIP":       "Tip",
+    "IMPORTANT": "Important",
+    "WARNING":   "Warning",
+    "CAUTION":   "Caution",
+}
+_ALERT_RE = re.compile(
+    r"^\[!(" + "|".join(_ALERT_META) + r")\]\s*",
+    re.IGNORECASE,
+)
 
 # Heading tag → sentinel + whether to insert a page break before it
 _HEADING_SENTINEL = {
@@ -147,7 +162,21 @@ def _walk_tokens(tokens) -> list[str]:
                     text = next_item_prefix + text
                     next_item_prefix = ""
                 elif blockquote_depth:
-                    text = "\u201c" + text  # left double-quote as visual indent
+                    # GitHub-style alert callout: > [!TYPE]\n> body text.
+                    # markdown-it-py joins the type line and body line with a
+                    # softbreak (→ space), so text starts with "[!TYPE] body".
+                    m = _ALERT_RE.match(text)
+                    if m:
+                        key = m.group(1).upper()
+                        body = text[m.end():].strip()
+                        # Emit a single atomic alert sentinel so the renderer
+                        # can draw it as a styled callout box.
+                        paragraphs.append(
+                            _ALERT_BLOCK + json.dumps({"type": key, "body": body})
+                        )
+                        i += 3
+                        continue
+                    text = "\u201c" + text  # plain blockquote visual indent
                 paragraphs.append(text)
             i += 3  # paragraph_open, inline, paragraph_close
             continue
@@ -155,16 +184,22 @@ def _walk_tokens(tokens) -> list[str]:
         # ── Fenced / indented code blocks ────────────────────────────────
         if tok.type in ("fence", "code_block"):
             lang = (tok.info or "").strip()
-            content = tok.content.rstrip()
-            if content:
+            # rstrip() strips the trailing \n that markdown-it-py always appends
+            # to token.content; splitlines() then has no spurious trailing entry.
+            lines = tok.content.rstrip().splitlines()
+            # Drop any remaining trailing blank lines (belt-and-suspenders).
+            while lines and not lines[-1].strip():
+                lines.pop()
+            if lines:
                 header = f"[{lang}]" if lang else "[code]"
                 paragraphs.append(header)
-                for line in content.splitlines():
-                    # Emit each non-empty line as its own short paragraph
-                    # so the paginator can measure them independently
-                    stripped = line.rstrip()
-                    if stripped:
-                        paragraphs.append("  " + stripped)
+                for line in lines:
+                    line = line.rstrip()
+                    # Preserve intentional blank lines within the block.
+                    # U+200C (zero-width non-joiner) is not whitespace per
+                    # Python str.strip(), so it survives the final filter and
+                    # renders invisibly — producing a blank line height gap.
+                    paragraphs.append("  " + line if line else "\u200c")
             i += 1
             continue
 

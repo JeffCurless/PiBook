@@ -33,6 +33,22 @@ _TABLE_BLOCK = "\x00TABLE\x00"
 _TABLE_FONT_SCALE = 0.80   # monospace pt = body_size * this
 _TABLE_CELL_PAD_Y = 5      # vertical padding inside each cell (pixels)
 
+# Alert callout sentinel — must match epub_reader._ALERT_* values.
+_ALERT_BLOCK = "\x00ALERT\x00"
+_ALERT_PAD_Y = 8    # vertical padding inside box (top and bottom)
+_ALERT_PAD_X = 10   # horizontal padding after the left border
+_ALERT_BORDER_W = 4  # left colored border width
+
+# Alert type → (border/title RGB color, display label).
+# Colors chosen to map cleanly to the Inky Impression 7-color ACeP palette.
+_ALERT_STYLES: dict[str, tuple[tuple[int, int, int], str]] = {
+    "NOTE":      ((30,  90, 210), "Note"),
+    "TIP":       ((30, 150,  60), "Tip"),
+    "IMPORTANT": ((180,  80,   0), "Important"),
+    "WARNING":   ((190, 140,   0), "Warning"),
+    "CAUTION":   ((200,  30,  30), "Caution"),
+}
+
 
 def _load_font(size: int, family: str = "serif", bold: bool = False) -> ImageFont.FreeTypeFont:
     try:
@@ -142,6 +158,51 @@ def _draw_table(
     return y + 4  # small gap after table
 
 
+def _draw_alert(
+    draw: ImageDraw.ImageDraw,
+    data: dict,
+    body_font: ImageFont.FreeTypeFont,
+    bold_font: ImageFont.FreeTypeFont,
+    mx: int,
+    y: int,
+    text_w: int,
+    max_y: int,
+    line_h: int,
+    gap_h: int,
+) -> int:
+    """Draw a GitHub-style alert callout box. Returns y after the box + gap."""
+    alert_type = data.get("type", "NOTE").upper()
+    body = data.get("body", "")
+    color, label = _ALERT_STYLES.get(alert_type, (BLACK, alert_type.capitalize()))
+
+    inner_w = text_w - _ALERT_BORDER_W - _ALERT_PAD_X
+    body_lines = _wrap_text(body, body_font, inner_w) if body else []
+
+    total_h = _ALERT_PAD_Y + line_h + (len(body_lines) * line_h if body_lines else 0) + _ALERT_PAD_Y
+
+    if y + total_h > max_y:
+        return y  # not enough room on this page — skip
+
+    # Background box with light border
+    draw.rectangle([mx, y, mx + text_w, y + total_h], fill=WHITE, outline=LIGHT_GRAY)
+    # Left colored accent bar
+    draw.rectangle([mx, y, mx + _ALERT_BORDER_W, y + total_h], fill=color)
+
+    title_x = mx + _ALERT_BORDER_W + _ALERT_PAD_X
+    # Title in bold, colored to match the accent bar
+    draw.text((title_x, y + _ALERT_PAD_Y), label, font=bold_font, fill=color)
+
+    # Body text below the title
+    by = y + _ALERT_PAD_Y + line_h
+    for line in body_lines:
+        if by + line_h > y + total_h:
+            break
+        draw.text((title_x, by), line, font=body_font, fill=BLACK)
+        by += line_h
+
+    return y + total_h + gap_h
+
+
 def render_text_page(
     paragraphs: list[str],
     page_num: int,
@@ -189,12 +250,14 @@ def render_text_page(
     lines_drawn = 0
     paras_clipped = 0
     _hfont_cache: dict = {}  # heading font objects, keyed by pt size (loaded lazily)
-    _mono_font: ImageFont.FreeTypeFont | None = None  # loaded on first table block
+    _mono_font: ImageFont.FreeTypeFont | None = None   # loaded on first table block
+    _alert_bold_font: ImageFont.FreeTypeFont | None = None  # loaded on first alert
 
     for para in paragraphs:
-        # Detect and strip heading/table sentinels (all begin with NUL)
+        # Detect and strip heading/table/alert sentinels (all begin with NUL)
         heading_delta = None
         is_table_block = False
+        is_alert_block = False
         if para and para[0] == "\x00":
             for sentinel, delta in _HEADING_DELTAS.items():
                 if para.startswith(sentinel):
@@ -204,6 +267,22 @@ def render_text_page(
             else:
                 if para.startswith(_TABLE_BLOCK):
                     is_table_block = True
+                elif para.startswith(_ALERT_BLOCK):
+                    is_alert_block = True
+
+        # ── Alert callout block ───────────────────────────────────────────
+        if is_alert_block:
+            if _alert_bold_font is None:
+                _alert_bold_font = _load_font(font_size, font_family, bold=True)
+            try:
+                adata = json.loads(para[len(_ALERT_BLOCK):])
+            except Exception:
+                adata = {}
+            gap_h = int(line_h * 0.2)
+            y = _draw_alert(draw, adata, body_font, _alert_bold_font,
+                            mx, y, text_w, H - mb, line_h, gap_h)
+            paras_drawn += 1
+            continue
 
         # ── Table block ───────────────────────────────────────────────────
         if is_table_block:

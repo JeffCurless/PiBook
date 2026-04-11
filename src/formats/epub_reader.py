@@ -42,6 +42,12 @@ _TABLE_BLOCK = "\x00TABLE\x00"
 _TABLE_FONT_SCALE = 0.80   # monospace pt = body_size * this
 _TABLE_CELL_PAD_Y = 5      # vertical padding inside each cell (pixels)
 
+# Alert callout sentinel — GFM > [!TYPE] blocks (from md_reader).
+# Format: _ALERT_BLOCK + json.dumps({"type": "NOTE", "body": "..."})
+# Treated as atomic (never split across pages), like a table block.
+_ALERT_BLOCK = "\x00ALERT\x00"
+_ALERT_PAD_Y = 8    # vertical padding inside alert box (top and bottom)
+
 
 class EPUBReader(BookReader):
 
@@ -273,9 +279,10 @@ def _paginate_paragraphs(paragraphs: list[str]) -> list[list[str]]:
     while queue:
         original = queue.popleft()
 
-        # Detect heading / table sentinels (all start with NUL byte)
+        # Detect heading / table / alert sentinels (all start with NUL byte)
         heading_delta = None
         is_table_block = False
+        is_alert_block = False
         para = original
         if original and original[0] == "\x00":
             for sentinel, delta in _HEADING_DELTAS.items():
@@ -286,6 +293,8 @@ def _paginate_paragraphs(paragraphs: list[str]) -> list[list[str]]:
             else:
                 if original.startswith(_TABLE_BLOCK):
                     is_table_block = True
+                elif original.startswith(_ALERT_BLOCK):
+                    is_alert_block = True
 
         if para == _PAGE_BREAK:
             if current_page:
@@ -305,6 +314,25 @@ def _paginate_paragraphs(paragraphs: list[str]) -> list[list[str]]:
             mono_pt = max(8, int(font_size * _TABLE_FONT_SCALE))
             row_h = int(mono_pt * line_spacing) + 2 * _TABLE_CELL_PAD_Y
             para_h = n_rows * row_h + gap_h
+        elif is_alert_block:
+            # Estimate alert height: title line + body lines + top/bottom padding.
+            # Body wraps in text_w minus border (4px) minus inner padding (10px).
+            try:
+                adata = json.loads(original[len(_ALERT_BLOCK):])
+                body = adata.get("body", "")
+            except Exception:
+                body = ""
+            inner_w = usable_w - 14  # _ALERT_BORDER_W(4) + _ALERT_PAD_X(10)
+            if font and body:
+                import math as _math
+                n_body = _count_wrapped_lines(body, font, inner_w, word_cache)
+            elif body:
+                import math as _math
+                avg_cw = font_size * 0.6
+                n_body = max(1, _math.ceil(len(body) / max(1, int(inner_w / avg_cw))))
+            else:
+                n_body = 0
+            para_h = 2 * _ALERT_PAD_Y + line_h + n_body * line_h + gap_h
         elif not para.strip():
             para_h = blank_h
         elif font is not None:
@@ -328,8 +356,8 @@ def _paginate_paragraphs(paragraphs: list[str]) -> list[list[str]]:
             # Fits on current page (or page is empty — must take it regardless)
             current_page.append(original)  # preserve sentinel prefix for renderer
             current_h += para_h
-        elif heading_delta is not None or is_table_block:
-            # Don't split headings or table blocks across pages — flush and retry
+        elif heading_delta is not None or is_table_block or is_alert_block:
+            # Don't split headings, table blocks, or alert callouts across pages — flush and retry
             pages.append(current_page)
             current_page = []
             current_h = 0
