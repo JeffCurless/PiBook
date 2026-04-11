@@ -38,3 +38,6 @@ power:
 images:
   splash: "images/pibook.jpg"   # Displayed on startup/home screen (relative to project root, or absolute path)
   sleep: "images/sleeping.jpg"  # Displayed when the device sleeps (relative to project root, or absolute path)
+
+logging:
+  debug: false                  # Set to true to enable DEBUG-level log output (default: INFO only)

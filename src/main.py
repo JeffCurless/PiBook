@@ -17,8 +17,11 @@ from pathlib import Path
 # Ensure src/ is on the path when run directly
 sys.path.insert(0, str(Path(__file__).parent))
 
+import config  # noqa: E402 — must come after sys.path insert
+
+_log_level = logging.DEBUG if config.get("logging", "debug", False) else logging.INFO
 logging.basicConfig(
-    level=logging.DEBUG,
+    level=_log_level,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     datefmt="%H:%M:%S",
 )
