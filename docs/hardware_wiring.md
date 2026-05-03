@@ -8,13 +8,13 @@
                        GPIO3  (5) (6)  GND
                        GPIO4  (7) (8)  GPIO14
                          GND  (9) (10) GPIO15
-                      GPIO17 (11) (12) GPIO18
+                      GPIO17 (11) (12) GPIO18  ← RST (display)
                       GPIO27 (13) (14) GND
-                      GPIO22 (15) (16) GPIO23
+                      GPIO22 (15) (16) GPIO23  ← BUSY (display)
                          3V3 (17) (18) GPIO24  ← BACK button
-                      GPIO10 (19) (20) GND
-                       GPIO9 (21) (22) GPIO25
-                      GPIO11 (23) (24) GPIO8
+                      GPIO10 (19) (20) GND     ← MOSI (display)
+                       GPIO9 (21) (22) GPIO25  ← DC (display)
+                      GPIO11 (23) (24) GPIO8   ← SCLK / CS (display)
                          GND (25) (26) GPIO7
                        GPIO0 (27) (28) GPIO1
                        GPIO5 (29) (30) GND     ← PREV button
@@ -38,27 +38,36 @@ resistors in gpiozero are used, so no external resistors are needed.
 | BACK   | GPIO24  | Pin 18       | GND (Pin 25) |
 | POWER  | GPIO26  | Pin 37       | GND (Pin 39) |
 
-## Inky Impression Connection
+## UC8179 Display Connection
 
-The Inky Impression plugs directly onto the 40-pin GPIO header.
-It uses the following pins internally:
+Connect the Adafruit 6396 7.5" eInk panel via a passive 24-pin 0.5mm FPC breakout
+board using female-to-female jumper wires from the RPi GPIO header.
 
-| Signal | GPIO |
-|--------|------|
-| SPI MOSI | GPIO10 |
-| SPI SCLK | GPIO11 |
-| SPI CE0 | GPIO8 |
-| SPI CE1 | GPIO7 |
-| DC | GPIO22 |
-| RST | GPIO27 |
-| BUSY | GPIO17 |
-| I2C SDA (EEPROM) | GPIO2 |
-| I2C SCL (EEPROM) | GPIO3 |
+FPC pin numbers are from the Adafruit 6396 datasheet (ZJY800480-075AAAMFGN).
+The passive breakout maps FPC pins 1:1 to numbered header positions.
 
-**Important:** The Inky Impression occupies most of the GPIO header.
-Use female-to-female jumper wires to connect buttons to the exposed
-header pins on the Inky Impression HAT's pass-through holes, or use
-a GPIO extender/breakout board.
+| Signal | RPi GPIO | RPi Physical Pin | Breakout / FPC Pin | FPC Signal Name |
+|--------|----------|------------------|--------------------|-----------------|
+| VCC    | —        | Pin 1  (3.3V)    | Pin 16             | VCI             |
+| VDDIO  | —        | Pin 1  (3.3V)    | Pin 15             | VDDIO           |
+| GND    | —        | Pin 6  (GND)     | Pin 17             | VSS             |
+| BS1    | —        | Pin 6  (GND) †   | Pin  8             | BS1             |
+| RST    | GPIO17   | Pin 11           | Pin 10             | RES             |
+| BUSY   | GPIO23   | Pin 16           | Pin  9             | BUSY            |
+| MOSI   | GPIO10   | Pin 19           | Pin 14             | SDA             |
+| DC     | GPIO25   | Pin 22           | Pin 11             | D/C             |
+| SCLK   | GPIO11   | Pin 23           | Pin 13             | SCL             |
+| CS     | GPIO8    | Pin 24           | Pin 12             | CS              |
+
+† BS1 selects SPI mode when pulled LOW — wire directly to GND (RPi Pin 6).
+
+**Notes:**
+- GPIO pins are chosen to avoid conflicts with button GPIOs (5, 6, 16, 24, 26).
+- MISO is not wired — eInk displays are write-only. Do not use 5V.
+- FPC pins 1–7 (NC/internal) and 18–24 (VDD/VPP/VSH1/VGH/VSL/VGL/VCOM) are internal panel
+  power rails driven by the UC8179's onboard DC-DC — leave unconnected.
+- Connection path: RPi GPIO header → female-to-female jumpers → passive FPC breakout → 24-pin FPC cable → Adafruit 6396 panel.
+- Verify FPC cable contact side (Type-A vs Type-B) matches the breakout before connecting. Reversing the FPC can damage the display.
 
 ## LiPo SHIM
 
@@ -82,9 +91,10 @@ battery monitoring, and software power management.
 ## Assembly Notes
 
 1. Install Raspberry Pi OS Lite (64-bit) on microSD.
-2. Enable SPI and I2C via `raspi-config` or `setup.sh`.
-3. Connect Inky Impression to the 40-pin header.
-4. Attach button wires to available pass-through pads.
-5. Attach LiPo SHIM and battery.
-6. Run `setup.sh`.
-7. Reboot — PiBook starts automatically.
+2. Enable SPI via `raspi-config` (Interface Options → SPI → Enable) or `setup.sh`.
+3. Wire female-to-female jumpers from RPi GPIO header to passive FPC breakout per the UC8179 Display Connection table above.
+4. Connect 24-pin FPC cable from breakout to Adafruit 6396 display panel.
+5. Connect button wires directly to RPi GPIO pins per the Button Wiring table above.
+6. Attach LiPo SHIM and battery.
+7. Run `setup.sh`.
+8. Reboot — PiBook starts automatically.

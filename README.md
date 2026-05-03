@@ -1,6 +1,6 @@
 # PiBook — Open Source ePaper eReader
 
-> A full-featured, open source eReader built on a Raspberry Pi Zero 2 W and a Pimoroni Inky Impression 7.3" ePaper display. Designed as a community alternative to proprietary devices like the Kindle — hackable, extensible, and free.
+> A full-featured, open source eReader built on a Raspberry Pi Zero 2 W and an Adafruit 6396 7.5" monochrome eInk display (UC8179). Designed as a community alternative to proprietary devices like the Kindle — hackable, extensible, and free.
 
 ---
 
@@ -81,55 +81,60 @@ The Raspberry Pi Pico is a microcontroller with 264 KB of RAM and a MicroPython 
 
 The Raspberry Pi Zero 2 W runs a full 64-bit ARM Linux OS with 512 MB of RAM, built-in 802.11n WiFi, and a USB OTG port. It is the minimum viable platform for a feature-complete eReader.
 
-**Why the Inky Impression 7.3"?**
+**Why the Adafruit 6396 (UC8179)?**
 
-Pimoroni's Inky Impression is the only affordable consumer ePaper HAT that offers:
+The Adafruit 6396 is a 7.5" 800×480 monochrome eInk panel with UC8179 controller. Key advantages over the original Inky Impression:
 
-- A large 7.3-inch panel (800×480 pixels)
-- 7-color ACeP (Advanced Color ePaper) output — black, white, red, green, blue, yellow, orange
-- A direct HAT form factor that plugs onto the Pi's 40-pin header without soldering
-- An EEPROM chip that allows the `inky` Python library to auto-detect the display model
-- Active Pimoroni software support
+- **Dramatically faster refresh:** 3s full, 1.5s fast, 0.3s partial — vs ~27s for the 7-color ACeP panel
+- **Partial refresh support:** individual regions can update without a full-panel wipe
+- **4-level grayscale:** black, dark gray, light gray, white — sufficient for crisp text rendering
+- **Lower cost:** ~$35–40 vs ~$60 for the Inky Impression
 
-The display refreshes in approximately 12–25 seconds at room temperature. This is not a bug — it is a fundamental property of electrophoretic displays that gives them their paper-like appearance and ultra-low power draw. The software is designed around this constraint.
+The tradeoff is assembly complexity: the 6396 is a bare panel with a 24-pin 0.5mm FPC connector. A passive FPC breakout board and female-to-female jumper wires connect it to the Pi's GPIO header. No soldering required, but it is not a plug-on HAT.
+
+The RPi Zero 2 W streams the 800×480 framebuffer over SPI directly — no intermediate buffer chip is needed.
 
 ### 2.2 Bill of Materials
 
 | Component | Purpose | Approx. Cost |
 |-----------|---------|-------------|
 | Raspberry Pi Zero 2 W | Main computer | $15 |
-| Pimoroni Inky Impression 7.3" | ePaper display | $60 |
+| Adafruit 6396 — 7.5" 800×480 monochrome eInk | ePaper display panel | $35–40 |
+| 24-pin 0.5mm FPC breakout (passive, e.g. Tinkersphere) | FPC-to-header adapter | $3–10 |
+| 24-pin 0.5mm FPC cable (Adafruit 6385) | Display ↔ breakout | $2 |
 | Pimoroni LiPo SHIM | Battery power regulation | $10 |
 | Single-cell LiPo battery (1000–2000 mAh) | Portable power | $8–15 |
 | 5× momentary push buttons (6mm or 12mm) | Navigation input | $2 |
 | microSD card (16 GB+) | OS and book storage | $8 |
-| GPIO female-to-female jumper wires | Button connections | $3 |
+| Female-to-female jumper wires (×10) | Display + button connections | $3 |
 | Small enclosure or 3D-printed case | Physical housing | varies |
 
-**Total estimated cost: ~$100–110**, comparable to a used Kindle but fully open source.
+**Total estimated cost: ~$85–105**, comparable to a used Kindle but fully open source.
 
 ### 2.3 GPIO Pinout and Button Wiring
 
-The Inky Impression plugs directly onto the full 40-pin GPIO header. Buttons connect to exposed header pins using female-to-female jumper wires, or via a GPIO breakout board.
+The UC8179 display connects to the Pi GPIO header via a passive 24-pin FPC breakout board using female-to-female jumper wires. Buttons connect directly to GPIO pins the same way.
 
 Each button connects between its assigned GPIO pin and any GND pin. The `gpiozero` library enables internal pull-up resistors, so no external resistors are required.
 
 ```
-GPIO Header (BCM numbering)
-─────────────────────────────────────────────────
-Pin  1 (3.3V)   Pin  2 (5V)
-Pin  3 (GPIO2)  Pin  4 (5V)
-Pin  5 (GPIO3)  Pin  6 (GND)
+RPi Zero 2 W 40-pin header (BCM numbering)
+──────────────────────────────────────────────────────────
+Pin  1 (3.3V)    Pin  2 (5V)
 ...
-Pin 29 (GPIO5)  Pin 30 (GND)    ← PREV button
-Pin 31 (GPIO6)  Pin 32 (GPIO12)
-Pin 33 (GPIO13) Pin 34 (GND)    ← NEXT button uses GND here
-Pin 35 (GPIO19) Pin 36 (GPIO16) ← SELECT button
-Pin 37 (GPIO26) Pin 38 (GPIO20) ← POWER button
-Pin 39 (GND)    Pin 40 (GPIO21)
+Pin 11 (GPIO17)  Pin 12 (GPIO18)   ← RST (display)
 ...
-Pin 15 (GPIO22) Pin 16 (GPIO23)
-Pin 17 (3.3V)   Pin 18 (GPIO24) ← BACK button
+Pin 16 (GPIO23)  Pin 17 (3.3V)    ← BUSY (display)
+Pin 18 (GPIO24)  Pin 19 (GPIO10)  ← BACK button / MOSI (display)
+Pin 20 (GND)     Pin 21 (GPIO9)
+Pin 22 (GPIO25)  Pin 23 (GPIO11)  ← DC (display) / SCLK (display)
+Pin 24 (GPIO8)   Pin 25 (GND)     ← CS (display)
+...
+Pin 29 (GPIO5)   Pin 30 (GND)     ← PREV button
+Pin 31 (GPIO6)   Pin 32 (GPIO12)  ← NEXT button
+...
+Pin 36 (GPIO16)  Pin 37 (GPIO26)  ← SELECT button / POWER button
+Pin 39 (GND)     Pin 40 (GPIO21)
 ```
 
 **Button assignments:**
@@ -144,18 +149,25 @@ Pin 17 (3.3V)   Pin 18 (GPIO24) ← BACK button
 
 All pin assignments are overridable via `config/settings.yaml`.
 
-**Inky Impression internal connections** (managed automatically by the HAT):
+**UC8179 display connections** (via passive FPC breakout, female-to-female jumpers):
 
-| Signal | GPIO |
-|--------|------|
-| SPI MOSI | GPIO 10 |
-| SPI SCLK | GPIO 11 |
-| SPI CE0  | GPIO 8  |
-| DC       | GPIO 22 |
-| RST      | GPIO 27 |
-| BUSY     | GPIO 17 |
-| I2C SDA (EEPROM) | GPIO 2 |
-| I2C SCL (EEPROM) | GPIO 3 |
+| Signal | BCM GPIO | RPi Pin | FPC Breakout Pin | FPC Signal |
+|--------|----------|---------|------------------|------------|
+| VCC    | —        | Pin 1   | Pin 16           | VCI        |
+| VDDIO  | —        | Pin 1   | Pin 15           | VDDIO      |
+| GND    | —        | Pin 6   | Pin 17           | VSS        |
+| BS1 †  | —        | Pin 6   | Pin 8            | BS1        |
+| RST    | GPIO 17  | Pin 11  | Pin 10           | RES        |
+| BUSY   | GPIO 23  | Pin 16  | Pin 9            | BUSY       |
+| MOSI   | GPIO 10  | Pin 19  | Pin 14           | SDA        |
+| DC     | GPIO 25  | Pin 22  | Pin 11           | D/C        |
+| SCLK   | GPIO 11  | Pin 23  | Pin 13           | SCL        |
+| CS     | GPIO 8   | Pin 24  | Pin 12           | CS         |
+
+† BS1 selects SPI mode when LOW — wire directly to GND (same as Pin 6).
+FPC pins 1–7 and 18–24 are left unconnected (internal panel power rails).
+
+See `docs/hardware_wiring.md` for the full annotated pinout diagram and assembly notes.
 
 ### 2.4 Power System
 
@@ -221,7 +233,7 @@ src/
 ├── config.py               Settings loader and constant exports
 │
 ├── display/
-│   ├── inky_driver.py      Hardware abstraction for the Inky Impression
+│   ├── inky_driver.py      UC8179 eInk display driver (mock-safe)
 │   └── renderer.py         Pure PIL rendering functions (no hardware dep.)
 │
 ├── formats/
@@ -256,14 +268,14 @@ PiBook runs four concurrent threads plus the main thread:
 | Thread | Name | Responsibility |
 |--------|------|---------------|
 | Main | `MainThread` | Blocks on `threading.Event().wait()` after startup |
-| Display worker | `display` | Dequeues prepared images and drives the Inky hardware (blocks for ~27s per update) |
+| Display worker | `display` | Dequeues prepared images and drives the UC8179 hardware (blocks for ~3s full / ~1.5s fast per update) |
 | Web server | `web-server` | Flask development server on port 8080 |
 | Sleep watchdog | `sleep-watchdog` | Polls for inactivity, triggers auto-sleep |
 | GPIO (gpiozero) | internal | gpiozero manages its own event threads per button |
 
 All button callbacks acquire `App._lock` (a `threading.Lock`) before modifying application state or triggering a display refresh. This prevents race conditions between simultaneous button presses and the sleep watchdog.
 
-The display hardware push takes ~27 seconds. `inky_driver.async_show()` hands the prepared image off to a background `display` worker thread via a single-slot queue and returns immediately, so button callbacks are never blocked waiting for the ePaper panel to finish refreshing. If a new frame arrives before the previous one completes, the stale pending frame is silently dropped and replaced — only the most recent frame is ever shown.
+The display hardware push takes ~3s (full refresh) or ~1.5s (fast refresh). `inky_driver.async_show()` hands the prepared image off to a background `display` worker thread via a single-slot queue and returns immediately, so button callbacks are never blocked waiting for the ePaper panel to finish refreshing. If a new frame arrives before the previous one completes, the stale pending frame is silently dropped and replaced — only the most recent frame is ever shown.
 
 ---
 
@@ -273,10 +285,11 @@ The display hardware push takes ~27 seconds. `inky_driver.async_show()` hands th
 
 ePaper displays are fundamentally different from LCD or OLED screens. Understanding this shapes every design decision in the display system:
 
-- **Full-panel refresh only.** The Inky Impression does not support partial refresh. Every update redraws the entire 800×480 panel.
-- **Slow refresh cycle.** Each update takes approximately 12–25 seconds depending on temperature. At 20°C expect ~15 seconds; at 10°C expect ~25 seconds.
+- **Three refresh modes.** The UC8179 supports full (~3s), fast (~1.5s), and partial (~0.3s) refresh. PiBook uses fast refresh for page turns and full refresh for sleep/home screens. The refresh mode is configurable via `display.refresh_mode` in `settings.yaml`.
+- **Ghosting rule.** The UC8179 driver enforces a full refresh every 5 consecutive fast/partial refreshes to prevent image ghosting. This is tracked automatically by `inky_driver`.
 - **Persistent display.** The image remains visible indefinitely with zero power draw. This makes ePaper ideal for a device that shows the same page for minutes at a time.
-- **Color limitations.** The 7-color ACeP palette (black, white, red, green, blue, yellow, orange) is not a full-color gamut. Text rendering uses only black and white; UI chrome uses dark gray for secondary elements.
+- **Monochrome + grayscale.** The UC8179 renders in 4 levels (black, dark gray, light gray, white). Text rendering uses black on white; UI chrome uses dark gray for secondary elements.
+- **Temperature sensitivity.** Refresh times are rated at 25°C. Expect slower refreshes in cold environments.
 
 **Design consequence:** PiBook renders pages eagerly (not lazily) and caches the result to disk. A second button press that would re-request the same page always hits the cache, never the display hardware again.
 
@@ -318,8 +331,8 @@ page_cache.put()                   (save PNG to disk)          │
                              │
                              ▼ enqueue (non-blocking)
                     ┌── display worker thread ──┐
-                    │  _display.set_image(img)  │
-                    │  _display.show()          │  (~27s)
+                    │  _display.image(img)      │
+                    │  _display.update()        │  (~3s full / ~1.5s fast)
                     └───────────────────────────┘
 
                     Meanwhile, App._start_prerender()
@@ -348,7 +361,7 @@ page_cache.put()                   (save PNG to disk)          │
 4. Stop when `y` would exceed `display_height − margin_bottom`
 5. Draw the status bar (book title left, page number right) and progress bar (filled black strip at bottom)
 
-**Color palette** — the renderer uses only four values, all valid in the Inky Impression's 7-color gamut:
+**Color palette** — the renderer uses only four values, mapping directly to the UC8179's 4-level grayscale:
 
 ```python
 BLACK      = (0,   0,   0)    # body text, headers, progress bar fill
@@ -370,11 +383,11 @@ LIGHT_GRAY = (200, 200, 200)  # list selection highlight, progress bar bg
 
 **Why a disk cache rather than a memory cache?**
 
-The Raspberry Pi Zero 2 W has 512 MB of RAM shared between the OS, Python runtime, all loaded libraries, and the running application. A single 480×800 RGB image is 1.15 MB uncompressed. Caching even 20 pages would consume ~23 MB — acceptable, but unnecessary when the microSD card is 1000× cheaper than RAM and the bottleneck is always the ePaper refresh (~27 seconds), not the PNG decode (~3 ms).
+The Raspberry Pi Zero 2 W has 512 MB of RAM shared between the OS, Python runtime, all loaded libraries, and the running application. A single 480×800 RGB image is 1.15 MB uncompressed. Caching even 20 pages would consume ~23 MB — acceptable, but unnecessary when the microSD card is 1000× cheaper than RAM and the bottleneck is always the ePaper refresh (~1.5s fast / ~3s full), not the PNG decode (~3 ms).
 
 The cache is invalidated (cleared entirely) when the font size changes. Per-book font size is remembered in the database, so the correct cache entries are used automatically on re-open.
 
-**Look-ahead pre-rendering:** After every page display, `App._start_prerender()` spawns a daemon thread that renders page N+1 into the cache while the display hardware is busy with the current update. The next NEXT press is then always a cache hit (~3ms instead of ~50ms).
+**Look-ahead pre-rendering:** After every page display, `App._start_prerender()` spawns a daemon thread that renders page N+1 into the cache while the display hardware is busy with the current update (~1.5s fast refresh). The next NEXT press is then always a cache hit (~3ms instead of ~50ms).
 
 ---
 
@@ -644,7 +657,7 @@ Accessed by selecting the Font item in Settings. Changes are applied when the us
 │  PiBook                                                      │  ← heading (bold, larger)
 │                                                              │
 │  A full-featured, open source eReader built on a Raspberry   │
-│  Pi Zero 2 W and a Pimoroni Inky Impression 7.3" ePaper      │
+│  Pi Zero 2 W and an Adafruit 6396 7.5" monochrome eInk      │
 │  display. Designed as a community alternative to             │
 │  proprietary devices like the Kindle — hackable,             │
 │  extensible, and free.                                       │
@@ -876,6 +889,11 @@ display:
   width: 480          # Logical render width in pixels (portrait orientation)
   height: 800         # Logical render height in pixels (portrait orientation)
   rotation: -90       # Degrees: -90 rotates portrait render to landscape hardware
+  cs_pin: 8           # BCM GPIO for SPI CS    (RPi pin 24 → FPC pin 12)
+  dc_pin: 25          # BCM GPIO for D/C        (RPi pin 22 → FPC pin 11)
+  reset_pin: 17       # BCM GPIO for RST        (RPi pin 11 → FPC pin 10)
+  busy_pin: 23        # BCM GPIO for BUSY       (RPi pin 16 → FPC pin 9)
+  refresh_mode: fast  # "full" (~3s) | "fast" (~1.5s) | "partial" (~0.3s)
 
 reader:
   font_size: 16       # Default body font size in points
@@ -908,7 +926,7 @@ power:
   sleep_timeout: 0    # Auto-sleep after N seconds of inactivity (0 = disabled)
 ```
 
-**Portrait mode:** The Inky Impression hardware is landscape (800×480). PiBook renders pages at 480×800 (portrait), then rotates the image −90° inside `inky_driver` before sending it to the hardware. The `display.width`/`height` settings reflect the logical render canvas, not the physical panel dimensions.
+**Portrait mode:** The Adafruit 6396 hardware panel is landscape (800×480). PiBook renders pages at 480×800 (portrait), then rotates the image −90° inside `inky_driver` before sending it to the hardware. The `display.width`/`height` settings reflect the logical render canvas, not the physical panel dimensions.
 
 ---
 
@@ -917,7 +935,8 @@ power:
 ### 11.1 Prerequisites
 
 - Raspberry Pi Zero 2 W
-- Pimoroni Inky Impression 7.3" display (plugged onto the 40-pin header)
+- Adafruit 6396 7.5" eInk display + passive 24-pin 0.5mm FPC breakout + FPC cable
+- Display wired to RPi GPIO header per `docs/hardware_wiring.md`
 - microSD card (16 GB+ recommended)
 - Raspberry Pi OS Lite 64-bit, freshly flashed and booted
 - Network access (WiFi configured in Pi Imager advanced settings)
@@ -951,8 +970,8 @@ PiBook starts automatically after reboot. The web UI is available at `http://pib
 `setup.sh` runs the following steps in order:
 
 1. **System packages** — installs `python3-venv`, `python3-dev`, `libopenjp2-7`, `libopenblas-dev`, `fonts-liberation`, `dosfstools`, `swig`, `liblgpio-dev` via `apt`
-2. **Enable SPI and I2C** — runs `raspi-config nonint do_spi 0` and `do_i2c 0` (SPI for the display panel, I2C for the EEPROM auto-detection)
-3. **Boot config** — appends `dtoverlay=dwc2` (USB OTG) and `dtoverlay=spi0-0cs` (releases GPIO8 chip-select so the Inky library can claim it) to `/boot/firmware/config.txt` (Bookworm) or `/boot/config.txt` (older OS)
+2. **Enable SPI** — runs `raspi-config nonint do_spi 0` (required for UC8179 display communication)
+3. **Boot config** — appends `dtoverlay=dwc2` (USB OTG) to `/boot/firmware/config.txt` (Bookworm) or `/boot/config.txt` (older OS)
 4. **Python venv** — creates `.venv/` and upgrades pip
 5. **Python packages** — installs all packages from `requirements.txt`
 6. **Books directory** — creates `~/Books/`
@@ -986,7 +1005,7 @@ cd src
 python main.py
 ```
 
-**Mock display:** When `inky` hardware is not detected, `inky_driver.show()` saves the rendered PIL Image to `/tmp/pibook_screen.png`. Open this file in any image viewer to inspect the rendered output. On systems with a live image viewer (e.g., `eog`, `feh --auto-reload`), you can watch the display update in real time.
+**Mock display:** When UC8179 hardware is not detected, `inky_driver.show()` saves the rendered PIL Image to `/tmp/pibook_screen.png`. Open this file in any image viewer to inspect the rendered output. On systems with a live image viewer (e.g., `eog`, `feh --auto-reload`), you can watch the display update in real time.
 
 **Mock buttons:** When `gpiozero` detects no GPIO hardware, `buttons.py` falls back to a raw keyboard reader:
 
@@ -1059,7 +1078,7 @@ ePaper/
     │
     ├── display/
     │   ├── __init__.py
-    │   ├── inky_driver.py          Inky Impression hardware wrapper (mock-safe)
+    │   ├── inky_driver.py          UC8179 eInk display driver (mock-safe)
     │   └── renderer.py             Pure PIL page composition functions
     │
     ├── formats/
@@ -1099,7 +1118,8 @@ All dependencies are pinned to minimum versions in `requirements.txt`. The table
 
 | Package | Version | Purpose | Rationale |
 |---------|---------|---------|-----------|
-| `inky` | ≥ 2.3.0 | Inky Impression hardware driver | Official Pimoroni library; `lgpio` is installed separately for Pi OS Bookworm compatibility |
+| `adafruit-blinka` | latest | Hardware abstraction layer for CircuitPython libraries on Linux | Required by `adafruit-circuitpython-uc8179` to access SPI/GPIO on Raspberry Pi |
+| `adafruit-circuitpython-uc8179` | latest | UC8179 eInk display driver | Official Adafruit CircuitPython driver; supports full, fast, and partial refresh modes |
 | `lgpio` | ≥ 0.2 | GPIO backend for gpiozero on Bookworm | Replaces the deprecated `RPi.GPIO` on 64-bit Pi OS; requires `liblgpio-dev` and `swig` to build |
 | `pillow` | ≥ 10.0.0 | Image composition and font rendering | Industry standard PIL fork; used for all screen rendering |
 | `ebooklib` | ≥ 0.18 | EPUB 2/3 parsing | Most complete Python EPUB library; handles spine, TOC, and metadata |
@@ -1161,8 +1181,8 @@ Set `power.sleep_timeout: 0` in `config/settings.yaml`.
 
 **Current limitations:**
 
-- **ePaper refresh latency.** The ~27 second refresh is a fundamental property of the ACeP electrophoretic panel and cannot be reduced in software. Look-ahead pre-rendering (page N+1 is rendered during the current refresh) keeps the perceived latency low for forward reading.
-- **No partial refresh.** The Inky Impression 7.3" does not expose a partial refresh API. Some smaller ePaper panels do support this.
+- **Ghosting management.** The UC8179 requires a full refresh (~3s) every 5 consecutive fast/partial refreshes to prevent image ghosting. This is enforced automatically in `inky_driver`. Heavy use will occasionally trigger a slower full refresh mid-session.
+- **Temperature sensitivity.** UC8179 refresh times are rated at 25°C. In cold environments (below ~10°C) refreshes may take significantly longer.
 - **MOBI/AZW DRM.** Files purchased from Amazon with DRM enabled cannot be opened. Only DRM-free MOBI/AZW files are supported.
 - **Book loading time.** Opening a book for the first time (or after a font-size change) requires paginating the full text, which takes 5–10 seconds on a Zero 2 W. The display shows the previous screen during this time.
 - **No font bundling.** The repo does not include font files. If system Liberation fonts are not installed, Pillow's bitmap fallback is used (no TrueType quality). Install with `sudo apt install fonts-liberation`.

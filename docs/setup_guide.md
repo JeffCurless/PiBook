@@ -32,7 +32,7 @@ bash setup.sh
 
 This will:
 - Install system dependencies
-- Enable SPI for the Inky display
+- Enable SPI for the display
 - Create a Python virtual environment
 - Install all Python packages
 - Create the USB mass storage image
@@ -66,7 +66,8 @@ Open a browser to `http://pibook.local:8080` and upload an EPUB or PDF.
 
 ### Display not updating
 - Check SPI is enabled: `ls /dev/spi*` should show devices.
-- Check the Inky Impression is firmly seated on the header.
+- Check all jumper wire connections to the FPC breakout are secure (see `docs/hardware_wiring.md`).
+- Verify BS1 (FPC pin 8) is wired to GND — if floating, the display may not respond.
 - Check `journalctl -u pibook -n 50` for errors.
 
 ### Buttons not responding

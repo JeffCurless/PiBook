@@ -41,26 +41,36 @@ The Adafruit eInk Breakout Friend (4224) is **not compatible** with the 6396 dis
 
 ## Wiring Diagram
 
-```
-Raspberry Pi Zero 2 W (40-pin header)          eInk Breakout Friend (4224)
-─────────────────────────────────────          ─────────────────────────────
-Pin 1   [3.3V Power]  ─────────────────────────[3V]
-Pin 6   [GND]         ─────────────────────────[GND]
-Pin 19  [GPIO10/MOSI] ─────────────────────────[MOSI]
-Pin 23  [GPIO11/SCLK] ─────────────────────────[SCK]
-Pin 24  [GPIO8/CE0]   ─────────────────────────[CS]
-Pin 11  [GPIO17]      ─────────────────────────[RST]
-Pin 22  [GPIO25]      ─────────────────────────[DC]
-Pin 16  [GPIO23]      ─────────────────────────[BUSY]
+FPC pin numbers are from the Adafruit 6396 datasheet (ZJY800480-075AAAMFGN). The passive
+breakout maps FPC pins 1:1 to numbered header pins.
 
-                                               [FPC Connector] ─── 24-pin FPC cable ─── Adafruit 6396
+```
+RPi Zero 2 W                                   Passive FPC Breakout          Adafruit 6396
+(40-pin header)           Signal               (24-pin 0.5mm header)         FPC Pin / Name
+───────────────           ──────               ─────────────────────         ──────────────
+Pin  1  [3.3V]  ──────── VCC ────────────────── Breakout Pin 16 ──────────── Pin 16  VCI
+Pin  1  [3.3V]  ──────── VDDIO ──────────────── Breakout Pin 15 ──────────── Pin 15  VDDIO
+Pin  6  [GND]   ──────── GND ────────────────── Breakout Pin 17 ──────────── Pin 17  VSS
+Pin  6  [GND]   ──────── BS1 (tie LOW) ──────── Breakout Pin  8 ──────────── Pin  8  BS1
+Pin 11  [GPIO17] ─────── RST ────────────────── Breakout Pin 10 ──────────── Pin 10  RES
+Pin 16  [GPIO23] ─────── BUSY ───────────────── Breakout Pin  9 ──────────── Pin  9  BUSY
+Pin 19  [GPIO10] ─────── MOSI ───────────────── Breakout Pin 14 ──────────── Pin 14  SDA
+Pin 22  [GPIO25] ─────── DC ─────────────────── Breakout Pin 11 ──────────── Pin 11  D/C
+Pin 23  [GPIO11] ─────── SCLK ───────────────── Breakout Pin 13 ──────────── Pin 13  SCL
+Pin 24  [GPIO8]  ─────── CS ─────────────────── Breakout Pin 12 ──────────── Pin 12  CS
+
+Breakout pins 1–7, 18–24 = NC / internal panel power (leave unconnected)
 ```
 
 > **Notes:**
 > - GPIO pins 17, 25, 23 are chosen to avoid conflicts with the PiBook button GPIOs (5, 6, 16, 24, 26).
+> - **BS1 (FPC pin 8) must be tied LOW** (wire to GND, same as RPi Pin 6) to select SPI mode.
+> - **VDDIO (FPC pin 15) must be connected to 3.3V** (same rail as VCI/pin 16) — per datasheet.
 > - MISO is not wired — eInk displays are write-only.
-> - Do not use 5V; the display and breakout operate at 3.3V.
+> - Do not use 5V; the display and breakout operate at 3.3V only.
 > - Double-check FPC cable orientation before connecting; reversing it can damage the display.
+> - FPC pins 18–24 (VDD, VPP, VSH1, VGH, VSL, VGL, VCOM) are internal panel power rails driven
+>   by the UC8179's onboard DC-DC converter — do not connect these to the Pi.
 
 ### RPi Pin Reference
 
@@ -69,7 +79,7 @@ RPi Zero 2 W GPIO Header (top view, USB ports at bottom)
 
  [3.3V] 1  2 [5V]
  [SDA]  3  4 [5V]
- [SCL]  5  6 [GND]   ← button PREV (GPIO4... actually GPIO5 is pin 29)
+ [SCL]  5  6 [GND]
         7  8
   [GND] 9 10
  [GPIO17]11 12       ← RST goes here (pin 11)
@@ -79,13 +89,13 @@ RPi Zero 2 W GPIO Header (top view, USB ports at bottom)
  [MOSI] 19 20[GND]
         21 22[GPIO25]   ← DC goes here (pin 22)
   [SCLK]23 24[CE0]      ← CS (SPI0 CE0, pin 24)
-   [GND]25 26[GPIO7]    ← DO NOT USE pin 26 (POWER button)
+   [GND]25 26[GPIO7]
         27 28
         29 30[GND]      ← GPIO5 = PREV button
-        31 32
+        31 32           ← GPIO6 = NEXT button (pin 31)
         33 34[GND]
         35 36
-        37 38
+  [GPIO26]37 38         ← DO NOT USE pin 37 (POWER button)
    [GND]39 40
 ```
 
