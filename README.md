@@ -81,61 +81,7 @@ The Raspberry Pi Pico is a microcontroller with 264 KB of RAM and a MicroPython 
 
 The Raspberry Pi Zero 2 W runs a full 64-bit ARM Linux OS with 512 MB of RAM, built-in 802.11n WiFi, and a USB OTG port. It is the minimum viable platform for a feature-complete eReader.
 
-**Why the Adafruit 6396 (UC8179)?**
-
-The Adafruit 6396 is a 7.5" 800×480 monochrome eInk panel with UC8179 controller. Key advantages over the original Inky Impression:
-
-- **Dramatically faster refresh:** 3s full, 1.5s fast, 0.3s partial — vs ~27s for the 7-color ACeP panel
-- **Partial refresh support:** individual regions can update without a full-panel wipe
-- **4-level grayscale:** black, dark gray, light gray, white — sufficient for crisp text rendering
-- **Lower cost:** ~$35–40 vs ~$60 for the Inky Impression
-
-The tradeoff is assembly complexity: the 6396 is a bare panel with a 24-pin 0.5mm FPC connector. A passive FPC breakout board and female-to-female jumper wires connect it to the Pi's GPIO header. No soldering required, but it is not a plug-on HAT.
-
-The RPi Zero 2 W streams the 800×480 framebuffer over SPI directly — no intermediate buffer chip is needed.
-
-### 2.2 Bill of Materials
-
-| Component | Purpose | Approx. Cost |
-|-----------|---------|-------------|
-| Raspberry Pi Zero 2 W | Main computer | $15 |
-| Adafruit 6396 — 7.5" 800×480 monochrome eInk | ePaper display panel | $35–40 |
-| 24-pin 0.5mm FPC breakout (passive, e.g. Tinkersphere) | FPC-to-header adapter | $3–10 |
-| 24-pin 0.5mm FPC cable (Adafruit 6385) | Display ↔ breakout | $2 |
-| Pimoroni LiPo SHIM | Battery power regulation | $10 |
-| Single-cell LiPo battery (1000–2000 mAh) | Portable power | $8–15 |
-| 5× momentary push buttons (6mm or 12mm) | Navigation input | $2 |
-| microSD card (16 GB+) | OS and book storage | $8 |
-| Female-to-female jumper wires (×10) | Display + button connections | $3 |
-| Small enclosure or 3D-printed case | Physical housing | varies |
-
-**Total estimated cost: ~$85–105**, comparable to a used Kindle but fully open source.
-
 ### 2.3 GPIO Pinout and Button Wiring
-
-The UC8179 display connects to the Pi GPIO header via a passive 24-pin FPC breakout board using female-to-female jumper wires. Buttons connect directly to GPIO pins the same way.
-
-Each button connects between its assigned GPIO pin and any GND pin. The `gpiozero` library enables internal pull-up resistors, so no external resistors are required.
-
-```
-RPi Zero 2 W 40-pin header (BCM numbering)
-──────────────────────────────────────────────────────────
-Pin  1 (3.3V)    Pin  2 (5V)
-...
-Pin 11 (GPIO17)  Pin 12 (GPIO18)   ← RST (display)
-...
-Pin 16 (GPIO23)  Pin 17 (3.3V)    ← BUSY (display)
-Pin 18 (GPIO24)  Pin 19 (GPIO10)  ← BACK button / MOSI (display)
-Pin 20 (GND)     Pin 21 (GPIO9)
-Pin 22 (GPIO25)  Pin 23 (GPIO11)  ← DC (display) / SCLK (display)
-Pin 24 (GPIO8)   Pin 25 (GND)     ← CS (display)
-...
-Pin 29 (GPIO5)   Pin 30 (GND)     ← PREV button
-Pin 31 (GPIO6)   Pin 32 (GPIO12)  ← NEXT button
-...
-Pin 36 (GPIO16)  Pin 37 (GPIO26)  ← SELECT button / POWER button
-Pin 39 (GND)     Pin 40 (GPIO21)
-```
 
 **Button assignments:**
 
@@ -148,26 +94,6 @@ Pin 39 (GND)     Pin 40 (GPIO21)
 | POWER  | GPIO 26  | Pin 37       | Pin 39            |
 
 All pin assignments are overridable via `config/settings.yaml`.
-
-**UC8179 display connections** (via passive FPC breakout, female-to-female jumpers):
-
-| Signal | BCM GPIO | RPi Pin | FPC Breakout Pin | FPC Signal |
-|--------|----------|---------|------------------|------------|
-| VCC    | —        | Pin 1   | Pin 16           | VCI        |
-| VDDIO  | —        | Pin 1   | Pin 15           | VDDIO      |
-| GND    | —        | Pin 6   | Pin 17           | VSS        |
-| BS1 †  | —        | Pin 6   | Pin 8            | BS1        |
-| RST    | GPIO 17  | Pin 11  | Pin 10           | RES        |
-| BUSY   | GPIO 23  | Pin 16  | Pin 9            | BUSY       |
-| MOSI   | GPIO 10  | Pin 19  | Pin 14           | SDA        |
-| DC     | GPIO 25  | Pin 22  | Pin 11           | D/C        |
-| SCLK   | GPIO 11  | Pin 23  | Pin 13           | SCL        |
-| CS     | GPIO 8   | Pin 24  | Pin 12           | CS         |
-
-† BS1 selects SPI mode when LOW — wire directly to GND (same as Pin 6).
-FPC pins 1–7 and 18–24 are left unconnected (internal panel power rails).
-
-See `docs/hardware_wiring.md` for the full annotated pinout diagram and assembly notes.
 
 ### 2.4 Power System
 
