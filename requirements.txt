@@ -1,4 +1,5 @@
-inky>=2.3.0
+adafruit-blinka
+adafruit-circuitpython-epd
 pillow>=10.0.0
 ebooklib>=0.18
 beautifulsoup4>=4.12

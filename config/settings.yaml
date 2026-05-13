@@ -4,12 +4,12 @@ display:
   width: 480
   height: 800
   rotation: -90         # degrees; -90 rotates landscape panel into portrait
-  # UC8179 SPI + control pin assignments (BCM GPIO numbers, per hardware_wiring.md)
-  cs_pin: 8             # GPIO8  (SPI0 CE0, RPi pin 24)  → FPC pin 12 CS
-  dc_pin: 25            # GPIO25 (RPi pin 22)             → FPC pin 11 D/C
-  reset_pin: 17         # GPIO17 (RPi pin 11)             → FPC pin 10 RES
-  busy_pin: 23          # GPIO23 (RPi pin 16)             → FPC pin 9  BUSY
-  refresh_mode: fast    # "full" (~3s) | "fast" (~1.5s) | "partial" (~0.3s)
+  # Adafruit E-Ink Bonnet 6418 fixed SPI + control pin assignments (BCM GPIO numbers)
+  cs_pin: 8             # GPIO8  (SPI0 CE0, RPi pin 24)  — bonnet fixed
+  dc_pin: 22            # GPIO22 (RPi pin 15)             — bonnet fixed
+  reset_pin: 27         # GPIO27 (RPi pin 13)             — bonnet fixed
+  busy_pin: 17          # GPIO17 (RPi pin 11)             — bonnet fixed
+  refresh_mode: full    # "full" only; fast/partial not yet supported via adafruit_epd
 
 reader:
   font_size: 16        # Default font size in points

@@ -26,7 +26,7 @@ sudo apt-get install -y \
     liblgpio-dev \
     --no-install-recommends
 
-# 2. Enable SPI and I2C (needed for Inky display — SPI for data, I2C for autodetect)
+# 2. Enable SPI (required for e-ink display) and I2C (for bonnet STEMMA QT port)
 echo "[2/9] Enabling SPI and I2C..."
 sudo raspi-config nonint do_spi 0 || echo "raspi-config not available (non-Pi system?)"
 sudo raspi-config nonint do_i2c 0 || echo "raspi-config not available (non-Pi system?)"
@@ -60,7 +60,8 @@ if [ -n "$BOOT_CONFIG" ]; then
     if ! grep -q "dtoverlay=dwc2" "$BOOT_CONFIG"; then
         echo "dtoverlay=dwc2" | sudo tee -a "$BOOT_CONFIG"
     fi
-    # Release SPI CS0 (GPIO8) so inky can claim it directly
+    # Release SPI0 CE0 (GPIO8) from hardware control so adafruit_epd can
+    # drive it as a software chip-select via digitalio.
     if ! grep -q "dtoverlay=spi0-0cs" "$BOOT_CONFIG"; then
         echo "dtoverlay=spi0-0cs" | sudo tee -a "$BOOT_CONFIG"
     fi

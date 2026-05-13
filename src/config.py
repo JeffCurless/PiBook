@@ -139,6 +139,11 @@ def resolve_image_path(key: str) -> Path:
 DISPLAY_WIDTH = get("display", "width", 800)
 DISPLAY_HEIGHT = get("display", "height", 480)
 DISPLAY_ROTATION = get("display", "rotation", 0)
+DISPLAY_CS_PIN      = get("display", "cs_pin", 8)
+DISPLAY_DC_PIN      = get("display", "dc_pin", 22)
+DISPLAY_RESET_PIN   = get("display", "reset_pin", 27)
+DISPLAY_BUSY_PIN    = get("display", "busy_pin", 17)
+DISPLAY_REFRESH_MODE = get("display", "refresh_mode", "full")
 
 BOOKS_DIR = Path(os.path.expanduser(get("storage", "books_dir", "~/Books")))
 CACHE_DIR = Path(os.path.expanduser(get("storage", "cache_dir", "~/.pibook/cache")))
