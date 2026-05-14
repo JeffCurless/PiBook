@@ -7,7 +7,36 @@ Format: **[ID] Title** — description, affected file(s), resolution.
 
 ## Open
 
-*No open issues.*
+---
+
+### [018] Font rendering — anti-aliasing threshold needs tuning per font/size
+
+**Severity:** Low — text is legible but certain letter shapes appear heavier than others
+**Affects:** `src/display/inky_driver.py` (`_UC8179.display()`), `config/settings.yaml`
+**Status:** Open
+
+**Description:**
+PIL renders TrueType fonts with sub-pixel anti-aliasing, producing gray-value edge pixels (values ~40–120) around curved and diagonal strokes. When converting the rendered image to 1-bit for the UC8179 display, a hard threshold at 128 converts that fringe to black, making curved/diagonal stroke letters (t, r, g, f, a, h) appear heavier than straight-stroke letters (l, i, n, m).
+
+Observed on the sentence *"A strange feature about the tomb."* — the crossbars of **t**, **f**, curved bowl of **g** and **a**, and the arch of **h** appeared noticeably darker than the surrounding straight-stroke characters.
+
+**Current workaround:**
+Threshold raised from 128 → 180 in `_UC8179.display()`. This discards more of the anti-aliasing fringe and produces more even stroke weights. Improvement is visible but the ideal threshold value is font- and size-dependent.
+
+```python
+# src/display/inky_driver.py — _UC8179.display()
+img_gray   = image.convert("L")
+img_thresh = img_gray.point(lambda x: 255 if x >= 180 else 0)
+buf        = bytes(img_thresh.convert("1", dither=Image.NONE).tobytes())
+```
+
+**To investigate / next steps:**
+- Expose threshold as `display.threshold` in `config/settings.yaml` so it can be tuned at runtime without code changes.
+- Evaluate super-sampling (render at 2× resolution, scale to 800×480 before threshold) for sharper sub-pixel accuracy.
+- Compare `LiberationSans` vs `LiberationSerif` at 18pt and 20pt — serif fonts often fare better on e-ink at reading sizes.
+- Ideal threshold likely lies between 160 (bolder) and 200 (thinner); 180 is a reasonable midpoint.
+
+---
 
 ---
 

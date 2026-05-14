@@ -78,13 +78,21 @@ class _UC8179:
         """Send an 800×480 landscape PIL Image to the panel and refresh.
 
         Image must already be 800×480 (landscape, post-rotation).
-        Converts to 1-bit: pixel >= 128 → 1 (WHITE), < 128 → 0 (BLACK).
+        Converts to 1-bit via grayscale threshold at 180 (see comment below).
         PIL "1" tobytes() MSB-first packing matches UC8179 DTM1 directly.
         """
         import time
 
-        # Convert image to 1-bit: pixel>=128 → 1 (WHITE), pixel<128 → 0 (BLACK)
-        buf     = bytes(image.convert("1", dither=Image.NONE).tobytes())
+        # Convert to 1-bit via grayscale with threshold at 180.
+        # PIL renders TrueType fonts with sub-pixel anti-aliasing, producing
+        # gray edge pixels (values ~40-120) around strokes. A hard threshold
+        # at 128 converts that halo to black, making curved/diagonal strokes
+        # (t, r, g, f, a) appear thicker and darker than straight strokes.
+        # Threshold at 180 discards the lighter anti-aliasing fringe, keeping
+        # only the core of each stroke and producing more uniform line weights.
+        img_gray   = image.convert("L")
+        img_thresh = img_gray.point(lambda x: 255 if x >= 180 else 0)
+        buf        = bytes(img_thresh.convert("1", dither=Image.NONE).tobytes())
         # DTM2 = bitwise inverse of DTM1: every pixel appears to have changed
         # (old=opposite of new), so the UC8179 drives ALL pixels to the new
         # state instead of leaving "unchanged" pixels as ghost bits.

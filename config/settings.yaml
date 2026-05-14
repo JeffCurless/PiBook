@@ -12,8 +12,8 @@ display:
   refresh_mode: full    # "full" only; fast/partial not yet supported via adafruit_epd
 
 reader:
-  font_size: 16        # Default font size in points
-  font_family: "sans"  # "serif" or "sans"
+  font_size: 18        # Default font size in points
+  font_family: "serif" # "serif" or "sans"
   line_spacing: 1.4    # Line height multiplier
   margin_x: 30         # Left/right margin in pixels
   margin_top: 25       # Top margin in pixels
