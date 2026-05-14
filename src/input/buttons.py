@@ -22,6 +22,7 @@ class _MockButton:
     """Keyboard-driven mock button for desktop development."""
 
     def __init__(self, pin: int, name: str):
+        """Create an inert mock button with the same attribute interface as gpiozero.Button."""
         self.pin = pin
         self.name = name
         self.when_pressed = None
@@ -42,6 +43,7 @@ class ButtonHandler:
     """
 
     def __init__(self):
+        """Initialize all callback slots to None; call start() to bind hardware or keyboard mock."""
         self.on_prev = None
         self.on_next = None
         self.on_select = None
@@ -86,12 +88,15 @@ class ButtonHandler:
             self._thread.start()
 
     def stop(self) -> None:
+        """Signal the keyboard mock loop to exit on next iteration (no-op in GPIO mode)."""
         self._running = False
 
     # ---------------------------------------------------------------- helpers
 
     def _fire(self, callback, name: str):
+        """Return a gpiozero-compatible handler that logs the button name and invokes callback()."""
         def handler():
+            """Log the button event and invoke the registered callback, catching any errors."""
             log.debug("Button: %s", name)
             if callback:
                 try:

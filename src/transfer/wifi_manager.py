@@ -134,6 +134,7 @@ def connect_async(ssid: str, password: str,
     _set_result({"status": "connecting", "ssid": ssid})
 
     def _worker():
+        """Create or update an NM connection profile and activate it; call on_done with result."""
         # Use a named profile so NM persists the credentials and reconnects
         # automatically after reboot.  Delete any stale profile first so we
         # always start from a clean state.
@@ -220,6 +221,7 @@ def connect_saved_async(profile_name: str,
     _set_result({"status": "connecting", "ssid": profile_name})
 
     def _worker():
+        """Activate the saved NM profile and call on_done with the new IP or None on failure."""
         try:
             subprocess.run(
                 ["sudo", "nmcli", "con", "up", profile_name, "ifname", "wlan0"],
@@ -289,6 +291,7 @@ def stop_hotspot() -> bool:
 # ── helpers ──────────────────────────────────────────────────────────────────
 
 def _get_local_ip() -> str:
+    """Return the host's outbound IPv4 address via a dummy UDP socket to 8.8.8.8."""
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         s.connect(("8.8.8.8", 80))
@@ -300,6 +303,7 @@ def _get_local_ip() -> str:
 
 
 def _set_result(data: dict) -> None:
+    """Replace _connect_result with data under _result_lock. Mutates module global _connect_result."""
     with _result_lock:
         _connect_result.clear()
         _connect_result.update(data)

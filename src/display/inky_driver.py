@@ -35,23 +35,47 @@ _show_queue: queue.Queue = queue.Queue(maxsize=1)
 # UC8179 hardware driver — hybrid adafruit_epd + direct image write
 # ---------------------------------------------------------------------------
 
+_MAX_FAST_REFRESHES = 5  # force a full refresh after this many consecutive fast/partial
+
+# Fast-mode LUT tables for GDEW075T7 (Adafruit 6396 OEM panel).
+# 2-phase waveforms sourced from GxEPD2 GxEPD2_750_T7 partial LUTs (T1=30,T2=5,T3=30,T4=5).
+# Each table is 42 bytes: 6 bytes of waveform data + 36 zero-padding bytes.
+# UC8179 register commands 0x20–0x25 (LUTC, LUTWW, LUTKW, LUTWK, LUTKK, LUTBD).
+_LUT_FAST: dict[int, bytes] = {
+    0x20: bytes([0x00, 30, 5, 30, 5, 1] + [0x00] * 36),
+    0x21: bytes([0x00, 30, 5, 30, 5, 1] + [0x00] * 36),
+    0x22: bytes([0x5A, 30, 5, 30, 5, 1] + [0x00] * 36),
+    0x23: bytes([0x84, 30, 5, 30, 5, 1] + [0x00] * 36),
+    0x24: bytes([0x00, 30, 5, 30, 5, 1] + [0x00] * 36),
+    0x25: bytes([0x00, 30, 5, 30, 5, 1] + [0x00] * 36),
+}
+
+
 class _UC8179:
     """UC8179 driver using adafruit_epd for hardware control.
 
     adafruit_epd.uc8179.Adafruit_UC8179.power_up() is the only sequence
     confirmed to make the display respond.  display() calls:
-      1. _epd.power_up()        — hardware reset + full UC8179 init
-      2. _epd.write_ram(0)      — sends DTM1 (0x10) command
-      3. direct spi_device.write(buf) — our correctly-bit-ordered image data
-      4. _epd.update()          — sends DRF (0x12)
-      5. _epd.busy_wait()       — polls BUSY pin (with 0x71 GET_STATUS)
-      6. _epd.power_down()      — sends POF (0x02)
+      1. _epd.power_up()        — hardware reset + full UC8179 init (OTP LUT)
+      2. [fast mode] _load_fast_lut() — override OTP with 2-phase register LUT
+      3. _epd.write_ram(0)      — sends DTM1 (0x10) command
+      4. direct spi_device.write(buf) — our correctly-bit-ordered image data
+      5. _epd.write_ram(1)      — sends DTM2 (0x13) command
+      6. direct spi_device.write(buf_inv) — inverse or previous-frame bytes
+      7. _epd.update()          — sends DRF (0x12)
+      8. _epd.busy_wait()       — polls BUSY pin (with 0x71 GET_STATUS)
+      9. _epd.power_down()      — sends POF (0x02)
     """
 
     WIDTH  = 800
     HEIGHT = 480
 
     def __init__(self, dc_pin: int, rst_pin: int, busy_pin: int):
+        """Initialize SPI bus, GPIO pins, and the Adafruit_UC8179 controller instance.
+
+        Also initializes _last_buf (previous-frame bytes used in partial mode) and
+        _fast_count (consecutive fast-refresh counter for auto full-refresh promotion).
+        """
         import board
         import busio
         import digitalio
@@ -68,11 +92,32 @@ class _UC8179:
             cs_pin=cs, dc_pin=dc, sramcs_pin=None,
             rst_pin=rst, busy_pin=busy,
         )
+        self._last_buf: bytes | None = None
+        self._fast_count: int = 0
 
     @property
-    def width(self)  -> int: return self.WIDTH
+    def width(self) -> int:
+        """Return the hardware panel width in pixels (landscape orientation)."""
+        return self.WIDTH
+
     @property
-    def height(self) -> int: return self.HEIGHT
+    def height(self) -> int:
+        """Return the hardware panel height in pixels (landscape orientation)."""
+        return self.HEIGHT
+
+    def _load_fast_lut(self) -> None:
+        """Override OTP waveform LUT with 2-phase fast waveforms via register LUT.
+
+        Must be called after power_up() (which inits the panel using OTP LUT)
+        but before DTM1/DTM2 writes.  Switches PANELSETTING to Register LUT
+        mode (bit 5 = 1) so the UC8179 uses the short waveform tables loaded
+        here instead of the chip's built-in full-refresh OTP waveforms.
+        """
+        self._epd.command(0x00, bytearray([0x3F]))       # PANELSETTING: BW + Register LUT
+        self._epd.command(0x82, bytearray([0x26]))       # VCOM_DC: −2.0 V
+        self._epd.command(0x50, bytearray([0x39, 0x07])) # VCOM/data interval
+        for cmd, lut in _LUT_FAST.items():
+            self._epd.command(cmd, bytearray(lut))
 
     def display(self, image: Image.Image) -> None:
         """Send an 800×480 landscape PIL Image to the panel and refresh.
@@ -82,6 +127,17 @@ class _UC8179:
         PIL "1" tobytes() MSB-first packing matches UC8179 DTM1 directly.
         """
         import time
+
+        mode = config.DISPLAY_REFRESH_MODE
+        # Auto-promote to full after MAX_FAST consecutive fast/partial refreshes
+        # to prevent cumulative ghosting from short waveforms.
+        if mode in ("fast", "partial"):
+            self._fast_count += 1
+            if self._fast_count >= _MAX_FAST_REFRESHES:
+                mode = "full"
+                self._fast_count = 0
+        else:
+            self._fast_count = 0
 
         # Convert to 1-bit via grayscale with threshold at 180.
         # PIL renders TrueType fonts with sub-pixel anti-aliasing, producing
@@ -93,15 +149,27 @@ class _UC8179:
         img_gray   = image.convert("L")
         img_thresh = img_gray.point(lambda x: 255 if x >= 180 else 0)
         buf        = bytes(img_thresh.convert("1", dither=Image.NONE).tobytes())
-        # DTM2 = bitwise inverse of DTM1: every pixel appears to have changed
-        # (old=opposite of new), so the UC8179 drives ALL pixels to the new
-        # state instead of leaving "unchanged" pixels as ghost bits.
-        buf_inv = bytes(b ^ 0xFF for b in buf)
 
-        # 1. power_up(): hardware reset + init (confirmed to trigger display)
+        # DTM2 content depends on mode:
+        #   full:    ~DTM1 — every pixel appears changed, all pixels driven (no ghosting)
+        #   fast:    ~DTM1 — all pixels driven with shorter fast waveform (~1.5s)
+        #   partial: previous frame — only changed pixels driven (fastest for small diffs)
+        # First fast/partial call (no _last_buf yet) falls back to ~DTM1.
+        if mode == "partial" and self._last_buf is not None:
+            buf_inv = self._last_buf
+        else:
+            buf_inv = bytes(b ^ 0xFF for b in buf)
+
+        self._last_buf = buf
+
+        # 1. power_up(): hardware reset + init using OTP LUT
         self._epd.power_up()
 
-        # 2+3. DTM1 — new image data
+        # 2. [fast/partial] Override OTP LUT with short register LUT waveforms
+        if mode in ("fast", "partial"):
+            self._load_fast_lut()
+
+        # 3+4. DTM1 — new image data
         self._epd.write_ram(0)
         while not self._epd.spi_device.try_lock():
             time.sleep(0.01)
@@ -112,7 +180,7 @@ class _UC8179:
         self._epd._cs.value = True
         self._epd.spi_device.unlock()
 
-        # 4+5. DTM2 — inverse image (forces all pixels to update)
+        # 5+6. DTM2 — inverse or previous-frame bytes
         self._epd.write_ram(1)
         while not self._epd.spi_device.try_lock():
             time.sleep(0.01)
@@ -123,12 +191,13 @@ class _UC8179:
         self._epd._cs.value = True
         self._epd.spi_device.unlock()
 
-        # 6-8. update() → DRF, busy_wait() → 0x71 polling, power_down()
+        # 7-9. update() → DRF, busy_wait() → 0x71 polling, power_down()
         self._epd.update()
         self._epd.busy_wait()
         self._epd.power_down()
 
     def close(self) -> None:
+        """No-op. Hardware teardown is handled by power_down() at the end of each display() call."""
         pass
 
 
@@ -137,6 +206,8 @@ class _UC8179:
 # ---------------------------------------------------------------------------
 
 def _show_worker() -> None:
+    """Background display thread target. Dequeues images from _show_queue and calls
+    _display.display() (blocking, ~3 s full refresh). In mock mode, saves as PNG instead."""
     import time
     while True:
         img = _show_queue.get()
@@ -151,6 +222,11 @@ def _show_worker() -> None:
 
 
 def _init_display() -> None:
+    """Create the _UC8179 hardware driver, falling back to mock (PNG) mode on failure.
+
+    Mutates module globals _display and _MOCK, then starts the display worker thread.
+    Called once at module import time.
+    """
     global _display, _MOCK
     try:
         _display = _UC8179(
@@ -169,10 +245,12 @@ _init_display()
 
 
 def width() -> int:
+    """Return the configured display canvas width in pixels (portrait orientation)."""
     return config.DISPLAY_WIDTH
 
 
 def height() -> int:
+    """Return the configured display canvas height in pixels (portrait orientation)."""
     return config.DISPLAY_HEIGHT
 
 

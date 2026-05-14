@@ -60,6 +60,12 @@ PREFS_PATH = Path(os.path.expanduser("~/.pibook/prefs.yaml"))
 
 
 def _load_settings():
+    """Load settings.yaml then overlay ~/.pibook/prefs.yaml on top.
+
+    Reads config/settings.yaml as the base config, then merges any saved user
+    preferences from prefs.yaml section-by-section.  Called once at import time;
+    result stored in the module-level _settings dict used by get() and set().
+    """
     base: dict = {}
     if CONFIG_FILE.exists():
         with open(CONFIG_FILE) as f:
@@ -79,6 +85,7 @@ _settings = _load_settings()
 
 
 def get(section: str, key: str, default=None):
+    """Return a value from the in-memory settings dict, or default if not found."""
     return _settings.get(section, {}).get(key, default)
 
 

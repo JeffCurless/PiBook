@@ -24,6 +24,7 @@ class BookReader(ABC):
     """
 
     def __init__(self, path: str):
+        """Store the file path; subclasses defer all parsing to their load() implementation."""
         self.path = path
         self._loaded = False
 

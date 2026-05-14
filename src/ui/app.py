@@ -40,6 +40,10 @@ class App:
     """Main PiBook application state machine."""
 
     def __init__(self):
+        """Initialize all state machine fields to HOME-screen defaults.
+
+        Does not scan the library or draw anything; call start() to do that.
+        """
         self._state = State.HOME
         self._prev_state = State.HOME
         self._lock = threading.Lock()
@@ -89,6 +93,7 @@ class App:
     # ------------------------------------------------------------------ button callbacks (thread-safe)
 
     def on_prev(self) -> None:
+        """Handle PREV button press: wake from sleep if sleeping, otherwise dispatch to _handle_prev()."""
         self._bump_activity()
         with self._lock:
             if self._wake_if_sleeping():
@@ -96,6 +101,7 @@ class App:
             self._handle_prev()
 
     def on_next(self) -> None:
+        """Handle NEXT button press: wake from sleep if sleeping, otherwise dispatch to _handle_next()."""
         self._bump_activity()
         with self._lock:
             if self._wake_if_sleeping():
@@ -103,6 +109,7 @@ class App:
             self._handle_next()
 
     def on_select(self) -> None:
+        """Handle SELECT button press: wake from sleep if sleeping, otherwise dispatch to _handle_select()."""
         self._bump_activity()
         with self._lock:
             if self._wake_if_sleeping():
@@ -110,6 +117,7 @@ class App:
             self._handle_select()
 
     def on_back(self) -> None:
+        """Handle BACK button press: wake from sleep if sleeping, otherwise dispatch to _handle_back()."""
         self._bump_activity()
         with self._lock:
             if self._wake_if_sleeping():
@@ -117,6 +125,7 @@ class App:
             self._handle_back()
 
     def on_power_short(self) -> None:
+        """Handle POWER short press: wake the device if sleeping, otherwise put it to sleep."""
         with self._lock:
             if self._state == State.SLEEP:
                 self._wake()
@@ -124,11 +133,13 @@ class App:
                 self._sleep()
 
     def on_power_long(self) -> None:
+        """Handle POWER long hold: initiate an immediate system shutdown."""
         self._shutdown()
 
     # ------------------------------------------------------------------ state handlers
 
     def _handle_prev(self) -> None:
+        """PREV action: scroll list cursor up, go to previous reader page, or decrease font size preview."""
         if self._state == State.LIBRARY:
             if self._lib_cursor > 0:
                 self._lib_cursor -= 1
@@ -156,6 +167,7 @@ class App:
                 self._refresh_display()
 
     def _handle_next(self) -> None:
+        """NEXT action: resume last book (HOME), advance list/page, or increase font size preview."""
         if self._state == State.HOME:
             last = library_db.get_last_read_book()
             if last:
@@ -188,6 +200,7 @@ class App:
                 self._refresh_display()
 
     def _handle_select(self) -> None:
+        """SELECT action: open library (HOME), open book, cycle font size, or invoke settings item."""
         if self._state == State.HOME:
             self._goto_library()
 
@@ -213,6 +226,7 @@ class App:
             self._goto_settings()
 
     def _handle_back(self) -> None:
+        """BACK action: open settings (HOME), go home, close book, apply font preview, or exit WiFi."""
         if self._state == State.HOME:
             self._goto_settings()
         elif self._state == State.LIBRARY:
@@ -230,16 +244,19 @@ class App:
     # ------------------------------------------------------------------ transitions
 
     def _goto_home(self) -> None:
+        """Transition to HOME state and refresh the display."""
         self._state = State.HOME
         self._refresh_display()
 
     def _goto_library(self) -> None:
+        """Reload the book list from DB, reset the list cursor, transition to LIBRARY, and refresh."""
         self._books = [dict(row) for row in library_db.list_books()]
         self._lib_cursor = 0
         self._state = State.LIBRARY
         self._refresh_display()
 
     def _goto_settings(self) -> None:
+        """Reset the settings cursor, transition to SETTINGS, and refresh the display."""
         self._settings_cursor = 0
         self._state = State.SETTINGS
         self._refresh_display()
@@ -304,6 +321,11 @@ class App:
         self._goto_settings()
 
     def _open_book(self, book_id: int) -> None:
+        """Open a book by ID: load the reader, restore saved page and font, enter READER state.
+
+        If the saved font differs from the current setting, the book is re-paginated so
+        the layout matches the stored per-book preference.
+        """
         row = library_db.get_book(book_id)
         if not row:
             return
@@ -344,6 +366,7 @@ class App:
         self._refresh_display()
 
     def _close_book(self) -> None:
+        """Save reading state, close the reader, and return to the LIBRARY screen."""
         if self._reader:
             library_db.save_reading_state(self._current_book_id, self._page_index, self._font_size, self._font_family)
             self._reader.close()
@@ -351,12 +374,17 @@ class App:
         self._goto_library()
 
     def _sleep(self) -> None:
+        """Transition to SLEEP state and asynchronously push the sleep image to the display.
+
+        Saves the previous state in _prev_state so _wake() can restore it.
+        """
         self._prev_state = self._state
         self._state = State.SLEEP
         log.info("Entering sleep")
         inky_driver.async_show(renderer.render_sleep_screen())
 
     def _wake(self) -> None:
+        """Restore the state saved by _sleep() and refresh the display."""
         self._state = self._prev_state
         log.info("Waking from sleep")
         self._refresh_display()
@@ -369,6 +397,7 @@ class App:
         return False
 
     def _shutdown(self) -> None:
+        """Save reading state, close the reader, then invoke 'sudo shutdown -h now'."""
         log.info("Shutting down...")
         if self._reader:
             library_db.save_reading_state(self._current_book_id, self._page_index, self._font_size, self._font_family)
@@ -389,6 +418,7 @@ class App:
         self._refresh_display()
 
     def _settings_action(self, cursor: int) -> None:
+        """Invoke the action callback for the settings menu item at the given cursor position."""
         settings = self._get_settings_items()
         if cursor < len(settings):
             action = settings[cursor].get("action")
@@ -396,7 +426,9 @@ class App:
                 action()
 
     def _get_settings_items(self) -> list[dict]:
+        """Build and return the settings menu item list with current state labels and action callbacks."""
         def toggle_usb():
+            """Toggle USB mass storage on/off; imports any new books after disabling."""
             from transfer import usb_gadget
             self._usb_mode = not self._usb_mode
             if self._usb_mode:
@@ -407,6 +439,7 @@ class App:
             self._refresh_display()
 
         def rescan():
+            """Rescan the books directory for new or changed files and refresh the settings display."""
             library_db.scan_books()
             self._refresh_display()
 
@@ -468,6 +501,7 @@ class App:
             log.error("Display refresh error: %s", e)
 
     def _render_current_state(self):
+        """Render a PIL Image for the current FSM state and return it, or None if no render is needed."""
         if self._state == State.HOME:
             last = library_db.get_last_read_book()
             title = last["title"] if last else ""
@@ -566,6 +600,7 @@ class App:
         font_family = self._font_family
 
         def _worker() -> None:
+            """Render and cache page N+1 while the display is busy refreshing page N."""
             for candidate in (page_index + 1,):
                 if candidate < 0 or candidate >= total_pages:
                     continue
@@ -618,6 +653,7 @@ class App:
     # ------------------------------------------------------------------ activity / auto-sleep
 
     def _bump_activity(self) -> None:
+        """Reset the inactivity timer used by the sleep watchdog."""
         self._last_activity = time.monotonic()
 
     def run_sleep_watchdog(self) -> None:
@@ -633,6 +669,7 @@ class App:
                         self._sleep()
 
     def set_web_ip(self, ip: str) -> None:
+        """Store the web server's IP address for display on the home and settings screens."""
         self._web_ip = ip
 
     def on_wifi_connected(self, new_ip: str) -> None:

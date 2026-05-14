@@ -52,12 +52,18 @@ _ALERT_PAD_Y = 8    # vertical padding inside alert box (top and bottom)
 class EPUBReader(BookReader):
 
     def __init__(self, path: str):
+        """Store file path; defer all parsing to load()."""
         super().__init__(path)
         self._book: Optional[epub.EpubBook] = None
         self._pages: list[list[str]] = []  # each element = list of paragraphs for one display page
         self._meta = BookMeta(format="EPUB")
 
     def load(self) -> BookMeta:
+        """Parse the EPUB, extract metadata/cover/TOC, and paginate all spine content.
+
+        Populates self._pages (list of paragraph lists) and self._meta.
+        Sets self._loaded = True. Returns BookMeta for the library scanner.
+        """
         self._book = epub.read_epub(self.path, options={"ignore_ncx": False})
 
         # Metadata
@@ -79,20 +85,27 @@ class EPUBReader(BookReader):
         return self._meta
 
     def page_count(self) -> int:
+        """Return the number of display pages produced by load()."""
         return len(self._pages)
 
     def get_page(self, page_index: int) -> list[str]:
+        """Return the paragraph list for a display page (clamped to valid range)."""
         if not self._loaded:
             raise RuntimeError("Call load() first.")
         idx = max(0, min(page_index, len(self._pages) - 1))
         return self._pages[idx]
 
     def close(self) -> None:
+        """Release the ebooklib EpubBook object to free memory."""
         self._book = None
 
     # ------------------------------------------------------------------ helpers
 
     def _extract_cover(self) -> Optional[Image.Image]:
+        """Return the cover image from the EPUB, or None if not found.
+
+        Tries ITEM_COVER items first, then falls back to any image with 'cover' in its name.
+        """
         for item in self._book.get_items():
             if item.get_type() == ebooklib.ITEM_COVER:
                 try:
@@ -110,9 +123,11 @@ class EPUBReader(BookReader):
         return None
 
     def _extract_toc(self) -> list[dict]:
+        """Walk the EPUB TOC tree and return a flat list of {title, page} dicts."""
         toc = []
 
         def walk(items, page_offset: int = 0):
+            """Recursively flatten EPUB TOC sections into the outer toc list."""
             for item in items:
                 if isinstance(item, tuple):
                     section, children = item

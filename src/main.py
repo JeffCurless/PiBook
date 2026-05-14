@@ -29,6 +29,7 @@ log = logging.getLogger("pibook")
 
 
 def main():
+    """Bootstrap PiBook: start library DB, web server, buttons, sleep watchdog, then UI."""
     from ui.app import App
     from input.buttons import ButtonHandler
     from transfer.web_server import WebServer

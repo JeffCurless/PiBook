@@ -18,6 +18,10 @@ log = logging.getLogger(__name__)
 
 
 def _conn() -> sqlite3.Connection:
+    """Open a new SQLite connection to the library DB (creates parent dirs if needed).
+
+    Returns a connection with row_factory=sqlite3.Row and foreign keys enabled.
+    """
     config.DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     c = sqlite3.connect(str(config.DB_PATH))
     c.row_factory = sqlite3.Row
@@ -152,6 +156,7 @@ def list_books(sort_by: str = "title") -> list[sqlite3.Row]:
 
 
 def get_book(book_id: int) -> Optional[sqlite3.Row]:
+    """Return the books row for book_id, or None if it does not exist."""
     with _conn() as c:
         return c.execute("SELECT * FROM books WHERE id = ?", (book_id,)).fetchone()
 
@@ -175,6 +180,11 @@ def delete_book(book_id: int) -> bool:
 
 
 def get_reading_state(book_id: int) -> dict:
+    """Return saved reading position and font settings for book_id.
+
+    Returns {"page_index": int, "font_size": int, "font_family": str}.
+    Defaults to page 0, font_size 0, and empty family if no state has been saved.
+    """
     with _conn() as c:
         row = c.execute(
             "SELECT page_index, font_size, font_family FROM reading_state WHERE book_id = ?",
@@ -192,6 +202,7 @@ def get_reading_state(book_id: int) -> dict:
 def save_reading_state(
     book_id: int, page_index: int, font_size: int = 0, font_family: str = ""
 ) -> None:
+    """Upsert the reading_state row for book_id with the current page, font size, and family."""
     with _conn() as c:
         c.execute(
             "INSERT INTO reading_state (book_id, page_index, font_size, font_family, last_read) "
@@ -214,4 +225,5 @@ def get_last_read_book() -> Optional[sqlite3.Row]:
 
 
 def _now() -> str:
+    """Return the current UTC time as an ISO-8601 string for use as a DB timestamp."""
     return datetime.utcnow().isoformat()

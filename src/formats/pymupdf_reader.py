@@ -31,6 +31,7 @@ _MIN_TEXT_CHARS = 50
 class PyMuPDFReader(BookReader):
 
     def __init__(self, path: str):
+        """Store file path; defer all parsing to load()."""
         super().__init__(path)
         self._doc: Optional[fitz.Document] = None
         self._meta = BookMeta()
@@ -38,6 +39,12 @@ class PyMuPDFReader(BookReader):
         self._image_based = False
 
     def load(self) -> BookMeta:
+        """Open the document, extract metadata/cover/TOC, and build the page list.
+
+        For image-based formats (CBZ, CBR, scanned PDF), self._pages holds document
+        page indices.  For text formats, self._pages holds paginated paragraph lists.
+        Sets self._loaded = True and returns BookMeta.
+        """
         self._doc = fitz.open(self.path)
 
         ext = self.path.rsplit(".", 1)[-1].lower()
@@ -73,13 +80,16 @@ class PyMuPDFReader(BookReader):
         return self._meta
 
     def page_count(self) -> int:
+        """Return the number of display pages produced by load()."""
         return len(self._pages)
 
     @property
     def is_image_based(self) -> bool:
+        """True if this document was detected as image-based (comics, scanned PDF)."""
         return self._image_based
 
     def get_page(self, page_index: int) -> "list[str] | Image.Image":
+        """Return page content: paragraph list for text formats, PIL Image for image formats."""
         if not self._loaded:
             raise RuntimeError("Call load() first.")
         idx = max(0, min(page_index, len(self._pages) - 1))
@@ -91,6 +101,7 @@ class PyMuPDFReader(BookReader):
             return self._pages[idx]
 
     def close(self) -> None:
+        """Close the PyMuPDF document and release its file handle."""
         if self._doc:
             self._doc.close()
             self._doc = None
@@ -98,6 +109,7 @@ class PyMuPDFReader(BookReader):
     # ------------------------------------------------------------------ helpers
 
     def _extract_cover(self) -> Optional[Image.Image]:
+        """Return the first embedded image on page 0 as cover art, or None if unavailable."""
         # Try embedded image list on first page
         if self._doc.page_count == 0:
             return None
@@ -126,6 +138,11 @@ class PyMuPDFReader(BookReader):
         return text_pages < sample_pages // 2
 
     def _extract_all_text(self) -> list[str]:
+        """Extract all text from the document as a flat paragraph list.
+
+        Joins lines within each text block, then merges blocks that end mid-sentence
+        (no terminal punctuation) to avoid stray short-phrase orphan paragraphs.
+        """
         paragraphs = []
         pending = ""
         for page in self._doc:
@@ -173,5 +190,6 @@ class PyMuPDFReader(BookReader):
 
 
 def _stem(path: str) -> str:
+    """Return the filename stem (no extension) of path, used as a fallback book title."""
     from pathlib import Path
     return Path(path).stem

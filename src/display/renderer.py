@@ -1,7 +1,8 @@
 """PIL-based page renderer for PiBook.
 
-Converts book content (text strings or images) into 800×480 PIL Images
-ready to be pushed to the Inky Impression display.
+Converts book content (text strings or images) into 480×800 PIL Images
+(portrait canvas).  inky_driver rotates each image −90° to 800×480 for the
+physical UC8179 panel before writing to hardware.
 """
 
 import json
@@ -12,7 +13,7 @@ import config
 
 log = logging.getLogger(__name__)
 
-# Palette — Inky Impression 7-color ACeP
+# UI color palette. Renderer produces RGB images; inky_driver converts to 1-bit monochrome.
 BLACK = (0, 0, 0)
 WHITE = (255, 255, 255)
 DARK_GRAY = (80, 80, 80)
@@ -51,6 +52,7 @@ _ALERT_STYLES: dict[str, tuple[tuple[int, int, int], str]] = {
 
 
 def _load_font(size: int, family: str = "serif", bold: bool = False) -> ImageFont.FreeTypeFont:
+    """Load a TrueType font at size pt for the given family/weight; falls back to PIL default on failure."""
     try:
         path = config.resolve_font(family, bold=bold)
         return ImageFont.truetype(path, size)
@@ -527,10 +529,10 @@ FONT_SIZES = [16, 18, 20, 22, 24, 28]
 
 
 def render_font_preview(font_size: int, font_family: str) -> Image.Image:
-    """Render a font preview screen showing sample text in the given font settings.
+    """Render a font preview screen with a sample heading and body text in the given font settings.
 
-    PREV/NEXT cycles font size, SELECT cycles family, BACK applies and returns
-    to Settings.
+    Shows the font size and family label in the header bar, navigation hints below,
+    and sample PiBook description text so the user can judge readability before applying.
     """
     W = config.DISPLAY_WIDTH
     H = config.DISPLAY_HEIGHT

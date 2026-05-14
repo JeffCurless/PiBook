@@ -12,11 +12,16 @@ log = logging.getLogger(__name__)
 class TXTReader(BookReader):
 
     def __init__(self, path: str):
+        """Store file path; defer all parsing to load()."""
         super().__init__(path)
         self._pages: list[list[str]] = []
         self._meta = BookMeta()
 
     def load(self) -> BookMeta:
+        """Read the file, convert to a paragraph list (HTML or plain text), and paginate.
+
+        Sets self._loaded = True and returns BookMeta with title derived from the filename stem.
+        """
         p = Path(self.path)
         ext = p.suffix.lower()
         self._meta.title = p.stem
@@ -35,9 +40,11 @@ class TXTReader(BookReader):
         return self._meta
 
     def page_count(self) -> int:
+        """Return the number of display pages produced by load()."""
         return len(self._pages)
 
     def get_page(self, page_index: int) -> list[str]:
+        """Return the paragraph list for a display page (clamped to valid range)."""
         if not self._loaded:
             raise RuntimeError("Call load() first.")
         idx = max(0, min(page_index, len(self._pages) - 1))
@@ -61,6 +68,10 @@ def _txt_to_paragraphs(raw: str) -> list[str]:
 
 
 def _html_to_paragraphs(raw: str) -> list[str]:
+    """Extract paragraph text from raw HTML, stripping script/style/head tags.
+
+    Falls back to _txt_to_paragraphs if BeautifulSoup is unavailable or parsing fails.
+    """
     try:
         from bs4 import BeautifulSoup
         soup = BeautifulSoup(raw, "lxml")
