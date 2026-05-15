@@ -81,6 +81,10 @@ The Raspberry Pi Pico is a microcontroller with 264 KB of RAM and a MicroPython 
 
 The Raspberry Pi Zero 2 W runs a full 64-bit ARM Linux OS with 512 MB of RAM, built-in 802.11n WiFi, and a USB OTG port. It is the minimum viable platform for a feature-complete eReader.
 
+### 2.2 Bill of Materials
+
+*(To be documented)*
+
 ### 2.3 GPIO Pinout and Button Wiring
 
 **Button assignments:**
@@ -134,8 +138,8 @@ PiBook is a single Python application composed of six subsystems that communicat
   ┌─────────┐ ┌─────────┐ ┌──────────────┐ ┌──────────────┐
   │  ui/    │ │ input/  │ │  transfer/   │ │   storage/   │
   │  app.py │ │buttons  │ │  web_server  │ │  library_db  │
-  │(state   │ │(gpiozero│ │  (Flask)     │ │  (SQLite)    │
-  │machine) │ │/keyboard│ │  usb_gadget  │ │  page_cache  │
+  │(state   │ │(gpiozero│ │  usb_gadget  │ │  page_cache  │
+  │machine) │ │/keyboard│ │  wifi_manager│ │              │
   └──┬──────┘ └─────────┘ └──────────────┘ └──────────────┘
      │
      ├── ┌──────────────────────────────────────────┐
@@ -147,7 +151,8 @@ PiBook is a single Python application composed of six subsystems that communicat
      └── ┌──────────────────────────────────────────┐
          │             formats/                     │
          │  EPUBReader  PyMuPDFReader  TXTReader     │
-         │  RTFReader   (+ factory __init__.py)      │
+         │  RTFReader   MDReader                    │
+         │  (+ factory __init__.py)                 │
          └──────────────────────────────────────────┘
 ```
 
@@ -168,7 +173,8 @@ src/
 │   ├── epub_reader.py      EPUB 2/3 reader (ebooklib + BeautifulSoup4)
 │   ├── pymupdf_reader.py   Multi-format reader (PDF/MOBI/FB2/CBZ/CBR/XPS)
 │   ├── txt_reader.py       Plain text and HTML reader
-│   └── rtf_reader.py       Rich Text Format reader (striprtf)
+│   ├── rtf_reader.py       Rich Text Format reader (striprtf)
+│   └── md_reader.py        Markdown reader (markdown-it-py)
 │
 ├── storage/
 │   ├── library_db.py       SQLite-backed book library and reading state
@@ -179,7 +185,8 @@ src/
 │
 ├── transfer/
 │   ├── web_server.py       Flask web UI for WiFi book transfer
-│   └── usb_gadget.py       USB mass storage gadget management
+│   ├── usb_gadget.py       USB mass storage gadget management
+│   └── wifi_manager.py     NetworkManager wrapper for WiFi and hotspot control
 │
 └── ui/
     └── app.py              Main application state machine (App class)
@@ -194,14 +201,14 @@ PiBook runs four concurrent threads plus the main thread:
 | Thread | Name | Responsibility |
 |--------|------|---------------|
 | Main | `MainThread` | Blocks on `threading.Event().wait()` after startup |
-| Display worker | `display` | Dequeues prepared images and drives the UC8179 hardware (blocks for ~3s full / ~1.5s fast per update) |
+| Display worker | `display` | Dequeues prepared images and drives the UC8179 hardware (~3s per full refresh) |
 | Web server | `web-server` | Flask development server on port 8080 |
 | Sleep watchdog | `sleep-watchdog` | Polls for inactivity, triggers auto-sleep |
 | GPIO (gpiozero) | internal | gpiozero manages its own event threads per button |
 
 All button callbacks acquire `App._lock` (a `threading.Lock`) before modifying application state or triggering a display refresh. This prevents race conditions between simultaneous button presses and the sleep watchdog.
 
-The display hardware push takes ~3s (full refresh) or ~1.5s (fast refresh). `inky_driver.async_show()` hands the prepared image off to a background `display` worker thread via a single-slot queue and returns immediately, so button callbacks are never blocked waiting for the ePaper panel to finish refreshing. If a new frame arrives before the previous one completes, the stale pending frame is silently dropped and replaced — only the most recent frame is ever shown.
+The display hardware push takes ~3s per full refresh. `inky_driver.async_show()` hands the prepared image off to a background `display` worker thread via a single-slot queue and returns immediately, so button callbacks are never blocked waiting for the ePaper panel to finish refreshing. If a new frame arrives before the previous one completes, the stale pending frame is silently dropped and replaced — only the most recent frame is ever shown.
 
 ---
 
@@ -211,10 +218,9 @@ The display hardware push takes ~3s (full refresh) or ~1.5s (fast refresh). `ink
 
 ePaper displays are fundamentally different from LCD or OLED screens. Understanding this shapes every design decision in the display system:
 
-- **Three refresh modes.** The UC8179 supports full (~3s), fast (~1.5s), and partial (~0.3s) refresh. PiBook uses fast refresh for page turns and full refresh for sleep/home screens. The refresh mode is configurable via `display.refresh_mode` in `settings.yaml`.
-- **Ghosting rule.** The UC8179 driver enforces a full refresh every 5 consecutive fast/partial refreshes to prevent image ghosting. This is tracked automatically by `inky_driver`.
+- **1-bit monochrome.** The UC8179 is driven in black/white mode. The renderer produces RGB images using four color constants (BLACK, DARK_GRAY, LIGHT_GRAY, WHITE), which `inky_driver` converts to 1-bit via a grayscale threshold at 180: values ≥ 180 become white, values < 180 become black. DARK_GRAY (80) → black; LIGHT_GRAY (200) → white.
+- **Full refresh only.** Every page turn triggers a full refresh (~3s). The UC8179 driver supports fast (~1.5s) and partial modes via custom LUT waveforms, but these are not yet validated on this panel and are disabled by default (`refresh_mode: full`).
 - **Persistent display.** The image remains visible indefinitely with zero power draw. This makes ePaper ideal for a device that shows the same page for minutes at a time.
-- **Monochrome + grayscale.** The UC8179 renders in 4 levels (black, dark gray, light gray, white). Text rendering uses black on white; UI chrome uses dark gray for secondary elements.
 - **Temperature sensitivity.** Refresh times are rated at 25°C. Expect slower refreshes in cold environments.
 
 **Design consequence:** PiBook renders pages eagerly (not lazily) and caches the result to disk. A second button press that would re-request the same page always hits the cache, never the display hardware again.
@@ -257,8 +263,8 @@ page_cache.put()                   (save PNG to disk)          │
                              │
                              ▼ enqueue (non-blocking)
                     ┌── display worker thread ──┐
-                    │  _display.image(img)      │
-                    │  _display.update()        │  (~3s full / ~1.5s fast)
+                    │  write DTM1/DTM2 buffers  │
+                    │  _epd.update()            │  (~3s full refresh)
                     └───────────────────────────┘
 
                     Meanwhile, App._start_prerender()
@@ -270,14 +276,17 @@ page_cache.put()                   (save PNG to disk)          │
 
 `src/display/renderer.py` contains only pure functions — it has no internal state, no hardware dependency, and no side effects beyond returning a PIL Image. This makes it trivially testable and runnable on any machine.
 
-**Four render functions:**
+**Render functions:**
 
 | Function | Used for |
 |----------|---------|
-| `render_text_page(paragraphs, ...)` | Text-based books (EPUB, PDF text, TXT, RTF) |
+| `render_text_page(paragraphs, ...)` | Text-based books (EPUB, PDF text, TXT, RTF, MD) |
 | `render_image_page(pil_image, ...)` | Comics, scanned PDFs, image-based content |
 | `render_list_screen(items, ...)` | Library list, Settings screen |
 | `render_home_screen(...)` | Home/splash screen |
+| `render_sleep_screen()` | Sleep state display |
+| `render_font_preview(font_size, font_family)` | Font preview screen |
+| `render_wifi_setup(mode, ...)` | WiFi configuration screen |
 
 **Text layout algorithm** (`render_text_page`):
 
@@ -287,13 +296,13 @@ page_cache.put()                   (save PNG to disk)          │
 4. Stop when `y` would exceed `display_height − margin_bottom`
 5. Draw the status bar (book title left, page number right) and progress bar (filled black strip at bottom)
 
-**Color palette** — the renderer uses only four values, mapping directly to the UC8179's 4-level grayscale:
+**Color palette** — the renderer uses four RGB values. `inky_driver` converts the final image to 1-bit via threshold at 180, so the effective display mapping is:
 
 ```python
-BLACK      = (0,   0,   0)    # body text, headers, progress bar fill
-WHITE      = (255, 255, 255)  # page background
-DARK_GRAY  = (80,  80,  80)   # secondary text, separator lines
-LIGHT_GRAY = (200, 200, 200)  # list selection highlight, progress bar bg
+BLACK      = (0,   0,   0)    # body text, headers, progress bar fill → black
+WHITE      = (255, 255, 255)  # page background → white
+DARK_GRAY  = (80,  80,  80)   # secondary text, separator lines → black (below threshold)
+LIGHT_GRAY = (200, 200, 200)  # list selection highlight, progress bar bg → white (above threshold)
 ```
 
 **Font resolution** — `config.resolve_font()` searches for TrueType fonts in this order:
@@ -305,15 +314,15 @@ LIGHT_GRAY = (200, 200, 200)  # list selection highlight, progress bar bg
 
 ### 4.4 Page Cache
 
-`src/storage/page_cache.py` stores rendered PIL Images as PNG files on the microSD card, keyed by a 12-character MD5 hash of `"{book_id}_{page_index}_{font_size}_{WIDTHxHEIGHT}"`. Including the display dimensions in the key means the cache auto-invalidates if the display is rotated or resized.
+`src/storage/page_cache.py` stores rendered PIL Images as PNG files on the microSD card, keyed by a 12-character MD5 hash of `"{book_id}_{page_index}_{font_size}_{font_family}_{WIDTHxHEIGHT}"`. Including the display dimensions in the key means the cache auto-invalidates if the display is rotated or resized; including `font_family` means switching between serif and sans always produces a fresh render.
 
 **Why a disk cache rather than a memory cache?**
 
-The Raspberry Pi Zero 2 W has 512 MB of RAM shared between the OS, Python runtime, all loaded libraries, and the running application. A single 480×800 RGB image is 1.15 MB uncompressed. Caching even 20 pages would consume ~23 MB — acceptable, but unnecessary when the microSD card is 1000× cheaper than RAM and the bottleneck is always the ePaper refresh (~1.5s fast / ~3s full), not the PNG decode (~3 ms).
+The Raspberry Pi Zero 2 W has 512 MB of RAM shared between the OS, Python runtime, all loaded libraries, and the running application. A single 480×800 RGB image is 1.15 MB uncompressed. Caching even 20 pages would consume ~23 MB — acceptable, but unnecessary when the microSD card is 1000× cheaper than RAM and the bottleneck is always the ePaper refresh (~3s full), not the PNG decode (~3 ms).
 
-The cache is invalidated (cleared entirely) when the font size changes. Per-book font size is remembered in the database, so the correct cache entries are used automatically on re-open.
+The cache is invalidated (cleared entirely) when the font size or family changes. Per-book font settings are remembered in the database, so the correct cache entries are used automatically on re-open.
 
-**Look-ahead pre-rendering:** After every page display, `App._start_prerender()` spawns a daemon thread that renders page N+1 into the cache while the display hardware is busy with the current update (~1.5s fast refresh). The next NEXT press is then always a cache hit (~3ms instead of ~50ms).
+**Look-ahead pre-rendering:** After every page display, `App._start_prerender()` spawns a daemon thread that renders page N+1 into the cache while the display hardware is busy with the current update (~3s full refresh). The next NEXT press is then always a cache hit (~3ms instead of ~50ms).
 
 ---
 
@@ -361,10 +370,13 @@ The `get_reader(path)` factory in `src/formats/__init__.py` maps file extensions
 | Plain Text | `.txt` | `TXTReader` | built-in |
 | HTML (single file) | `.html`, `.htm` | `TXTReader` | `beautifulsoup4` |
 | Rich Text Format | `.rtf` | `RTFReader` | `striprtf` |
+| Markdown | `.md`, `.markdown`, `.mdown`, `.mkd` | `MDReader` | `markdown-it-py` |
 
 **MOBI/AZW note:** PyMuPDF can open unencrypted MOBI and AZW files purchased DRM-free or side-loaded. Files protected by Amazon's DRM cannot be opened and will produce an error.
 
 **EPUB vs PyMuPDF:** EPUBReader uses `ebooklib` natively rather than PyMuPDF's EPUB support because `ebooklib` provides richer chapter-level metadata, table of contents extraction, and cover image access. PyMuPDF is used as a fallback for all other formats due to its exceptional breadth of support.
+
+**Markdown features:** `MDReader` supports headings (h1–h4 with page breaks on h1/h2), tables (rendered as monospaced grids), GitHub-flavored alert callouts (`> [!NOTE]`, `> [!WARNING]`, etc.), code blocks, ordered and unordered lists, blockquotes, and horizontal rules (page breaks).
 
 ### 5.3 Text Pagination Algorithm
 
@@ -377,11 +389,14 @@ Text pagination happens at `load()` time, not at render time, so that `page_coun
 3. For each paragraph, count wrapped lines using `_count_wrapped_lines()` — this uses `font.getlength()` word-by-word with a shared word-width cache so each unique word is measured only once across the entire book (common words like "the" may appear thousands of times)
 4. Track height consumed on the current page in pixels (matching the renderer exactly: `n_lines × line_h + gap_h` per paragraph, `blank_h` for empty separators)
 5. When a paragraph would overflow the current page, split it at the exact line boundary that fits using `_split_paragraph()` — the first portion goes on the current page, the remainder is re-queued for the next page (implemented with a `deque` for O(1) re-insertion)
-6. EPUB chapter headings (`h1`, `h2`) always begin a fresh page regardless of available space
+6. Headings (`h1`, `h2`) always begin a fresh page regardless of available space; table blocks and alert callouts are never split across pages
+
+**Special block types:**
+- **Heading paragraphs** are prefixed with a NUL-byte sentinel (`\x00H1\x00`, etc.) so both the paginator and renderer know to use a bold, larger font. Font-size deltas: H1=+8pt, H2=+5pt, H3=+3pt, H4=+1pt.
+- **Tables** are serialized as a single `\x00TABLE\x00` + JSON paragraph and treated as atomic (never split). The paginator estimates table height from the row count and font metrics.
+- **Alert callouts** (`\x00ALERT\x00` + JSON) are also atomic. The renderer draws them as a styled box with a colored left border and bold title.
 
 **Pixel-accurate measurement:** Both the paginator and the renderer use the same word-wrapping algorithm — summing individual word widths (`word_w + space_w`) rather than measuring the full growing line string. This avoids inter-word kerning discrepancies and ensures the renderer wraps lines at exactly the same points the paginator expected. Pages are consistently 95–100% full with no content ever clipped or skipped.
-
-**Paragraph splitting:** Unlike the earlier "all-or-nothing" approach (which pushed entire paragraphs to the next page, leaving gaps), the paginator now fills every page to capacity. A paragraph that spans a page boundary is split mid-text, exactly as in a physical book. The split point is always at a word boundary — never mid-word.
 
 **Word cache performance:** For a 231-page MOBI, the word cache reduces font measurement calls by ~95%. Pagination of the full book completes in under 10 seconds on a Zero 2 W.
 
@@ -471,11 +486,11 @@ Each state owns a slice of the App's instance state:
 │                                                              │
 │               images/pibook.jpg                              │
 │            (scaled to display width,                         │
-│             top ~72% of screen)                              │
+│             top 580px / ~72% of screen)                      │
 │                                                              │
 │                                                              │
 │                                                              │
-├──────────────────────────────────────────────────────────────┤  ← separator
+├──────────────────────────────────────────────────────────────┤  ← separator at y=580
 │ Continue reading:              http://10.0.0.5:8080          │
 │ The Great Gatsby                                             │
 │ NEXT  →  resume                                              │
@@ -484,7 +499,7 @@ Each state owns a slice of the App's instance state:
 └──────────────────────────────────────────────────────────────┘
 ```
 
-**Splash image:** The home screen image is configured via `images.splash` in `settings.yaml` (default: `images/pibook.jpg`). It is scaled to the full display width (480 px) while preserving its aspect ratio, and the top portion is shown — the image is cropped at `display_height − 220 px` (580 px on the default 480×800 portrait canvas). The bottom 220 px are reserved for the text strip. If the file is missing the text strip still renders on a white background.
+**Splash image:** The home screen image is configured via `images.splash` in `settings.yaml` (default: `images/pibook.jpg`). It is scaled to the full display width (480 px) while preserving its aspect ratio, and the top portion is shown — the image is cropped at 580 px (display height 800 − text strip 220). The bottom 220 px are reserved for the text strip. The ideal splash image size is **480 × 580 px**. If the file is missing the text strip still renders on a white background.
 
 **Sleep image:** The sleep screen image is configured via `images.sleep` in `settings.yaml` (default: `images/sleep.jpg`). It is scaled to fill the entire display (center-cropped to fit). If the file is missing the screen shows solid black.
 
@@ -499,7 +514,7 @@ All images (except book thumbnails) are stored in the `images/` directory at the
 | "NEXT → resume" hint | Only when a book has been opened before |
 | "SELECT → Library" | Always |
 | "BACK → Settings" | Always |
-| WiFi URL (right-aligned) | When device has a network address |
+| WiFi URL (right-aligned) | When device has a non-loopback network address |
 | "USB: active" (right-aligned) | When USB mass storage mode is on |
 
 **Library Screen**
@@ -557,8 +572,8 @@ Up to 8 items are shown at a time. A sliding window keeps the selected item visi
 │ Settings                                                     │
 ├──────────────────────────────────────────────────────────────┤
 │ ┌──────────────────────────────────────────────────────────┐ │
-│ │ Font: 20pt • Serif                                       │ │
-│ │ SELECT to configure                                      │ │
+│ │ Font: 18pt • Serif                                       │ │
+│ │ SELECT to preview/change                                 │ │
 │ └──────────────────────────────────────────────────────────┘ │
 │   USB Mode: OFF                                              │
 │   SELECT to toggle                                           │
@@ -578,8 +593,8 @@ Accessed by selecting the Font item in Settings. Changes are applied when the us
 ```
 ┌──────────────────────────────────────────────────────────────┐
 │ Font Preview                              Serif  20pt        │  ← black header
+│ PREV: smaller  NEXT: larger  SELECT: serif/sans  BACK: apply │  ← hint bar
 ├──────────────────────────────────────────────────────────────┤
-│                                                              │
 │  PiBook                                                      │  ← heading (bold, larger)
 │                                                              │
 │  A full-featured, open source eReader built on a Raspberry   │
@@ -590,10 +605,6 @@ Accessed by selecting the Font item in Settings. Changes are applied when the us
 │                                                              │
 │  A comfortable font makes long reading sessions effortless.  │
 │  …                                                           │
-│                                                              │
-├──────────────────────────────────────────────────────────────┤
-│ PREV/NEXT: change size  SELECT: toggle Serif/Sans            │
-│ BACK: apply and return                                       │
 └──────────────────────────────────────────────────────────────┘
 ```
 
@@ -607,7 +618,6 @@ Accessed by selecting the WiFi item in Settings. Two modes:
 ┌──────────────────────────────────────────────────────────────┐
 │ WiFi Setup                                           Online  │  ← black header
 ├──────────────────────────────────────────────────────────────┤
-│                                                              │
 │  Connected: MyNetwork                                        │
 │  http://10.0.0.5:8080/wifi                                   │
 │                                                              │
@@ -628,12 +638,11 @@ Accessed by selecting the WiFi item in Settings. Two modes:
 ┌──────────────────────────────────────────────────────────────┐
 │ WiFi Setup                                          Hotspot  │  ← black header
 ├──────────────────────────────────────────────────────────────┤
-│                                                              │
 │  Hotspot active: PiBook-Setup                                │
 │  Password: pibook123                                         │
 │                                                              │
 │  1. Connect your phone to 'PiBook-Setup'                     │
-│     pw: pibook123                                            │
+│     Password: pibook123                                      │
 │  2. Visit: http://10.42.0.1:8080/wifi                        │
 │                                                              │
 │  ┌────────────────────┐                                      │
@@ -645,7 +654,7 @@ Accessed by selecting the WiFi item in Settings. Two modes:
 └──────────────────────────────────────────────────────────────┘
 ```
 
-The web page at `/wifi` lets the user scan for networks, select one, enter a password, and connect. NetworkManager persists the credentials so the device reconnects automatically after reboot. Once connected the hotspot is torn down automatically.
+The web page at `/wifi` lets the user connect to a new network by typing an SSID and password, or reconnect to a previously used network from the saved profiles dropdown. NetworkManager persists the credentials so the device reconnects automatically after reboot. Once connected the hotspot is torn down automatically.
 
 ### 6.3 Button Behavior
 
@@ -653,7 +662,7 @@ The web page at `/wifi` lets the user scan for networks, select one, enter a pas
 |--------|------|---------|--------|----------|--------------|------------|-------|
 | PREV | — | Scroll up | Previous page | Scroll up | Decrease font size | — | Wake |
 | NEXT | Open last-read book | Scroll down | Next page | Scroll down | Increase font size | — | Wake |
-| SELECT | Open library | Open book | Cycle font size | Execute action | Toggle Serif/Sans | Stop hotspot (hotspot mode) | Wake |
+| SELECT | Open library | Open book | Cycle font size | Execute action | Toggle Serif/Sans | Stop hotspot (hotspot mode only) | Wake |
 | BACK | Open settings | Return to home | Return to library | Return to home | Apply & return to Settings | Stop hotspot & return to Settings | Wake |
 | POWER (short) | Sleep | Sleep | Sleep | Sleep | Sleep | Sleep | Wake |
 | POWER (long) | Shutdown | Shutdown | Shutdown | Shutdown | Shutdown | Shutdown | Shutdown |
@@ -718,14 +727,14 @@ Scanning is triggered at three points:
 
 ### 7.3 Reading Position Persistence
 
-Reading position and font size are saved together in `reading_state`:
+Reading position and font settings are saved together in `reading_state`:
 
 - Saved on **every page turn** (forward or backward)
 - Saved when **closing a book** (navigating back to library)
 - Saved on **shutdown** (via the shutdown handler)
 - Saved when **font size changes** (before re-paginating)
 
-On book open, `get_reading_state(book_id)` returns both `page_index` and `font_size`. If a non-zero font size is stored, it overrides the global default and the book is re-paginated at that size before displaying. This means each book can be read at a different size and the preference is remembered indefinitely.
+On book open, `get_reading_state(book_id)` returns `page_index`, `font_size`, and `font_family`. If non-zero/non-empty values are stored, they override the global defaults and the book is re-paginated at those settings before displaying. This means each book can be read at a different size and family, and the preferences are remembered indefinitely.
 
 ---
 
@@ -750,21 +759,24 @@ On book open, `get_reading_state(book_id)` returns both `page_index` and `font_s
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/wifi` | HTML WiFi setup page (browser-facing) |
+| `GET` | `/wifi/current` | JSON current connection status `{connected, ssid, ip, hotspot}` |
+| `GET` | `/wifi/profiles` | JSON array of saved NetworkManager profile names |
 | `GET` | `/wifi/scan` | JSON array of nearby networks `[{ssid, signal, security, connected}]` |
 | `GET` | `/wifi/status` | JSON status of the latest connection attempt |
 | `POST` | `/wifi/connect` | `{ssid, password}` — connect to a network (async; poll `/wifi/status`) |
+| `POST` | `/wifi/connect-saved` | `{profile}` — activate a saved NM profile using stored credentials |
 | `POST` | `/wifi/hotspot/start` | Start the "PiBook-Setup" hotspot AP |
 | `POST` | `/wifi/hotspot/stop` | Stop the hotspot |
 
 All `/wifi` routes return HTTP 503 if NetworkManager (`nmcli`) is not available on the system.
 
-The WiFi page auto-scans on load, presents a dropdown of detected networks, and polls `/wifi/status` every 2 seconds after a connect attempt. On success the hotspot is torn down automatically and the device IP on the new network is displayed.
+The WiFi page loads the current connection status and any saved NetworkManager profiles on page load. The user types an SSID directly or selects from the saved profiles dropdown, then enters a password and clicks Connect. The page polls `/wifi/status` every 2 seconds after a connect attempt. On success the hotspot is torn down automatically and the new device IP is displayed.
 
 The HTML pages are rendered from inline template strings (no external template files needed) and include a JavaScript client that uses `fetch()` to call the JSON API. This avoids a full page reload on upload or delete.
 
 **Device IP discovery:** The web server detects its own IP by connecting a UDP socket to `8.8.8.8` and reading the local address — this trick works without actually sending any data and works correctly when multiple network interfaces are present.
 
-**Upload size limit:** Configurable in Flask via `MAX_CONTENT_LENGTH` (default: 256 MB), sufficient for any practical ebook file.
+**Upload size limit:** Flask `MAX_CONTENT_LENGTH` is set to 256 MB, sufficient for any practical ebook file.
 
 **File name collision handling:** If a file with the same name already exists in `~/Books/`, the uploader appends `_1`, `_2`, etc. to the stem before saving.
 
@@ -775,7 +787,7 @@ USB mass storage mode makes the Pi appear as a USB flash drive when connected to
 **How it works:**
 
 1. `setup.sh` creates a 4 GB sparse FAT32 image file at `/data/pibook.img`
-2. `setup.sh` adds `dtoverlay=dwc2` to `/boot/config.txt` and `dwc2` to `/etc/modules` to enable the OTG controller
+2. `setup.sh` adds `dtoverlay=dwc2` to `/boot/firmware/config.txt` and `dwc2` to `/etc/modules` to enable the OTG controller
 3. When the user enables USB mode from Settings, `usb_gadget.enable()` runs `sudo modprobe g_mass_storage file=/data/pibook.img stall=0 ro=0`
 4. The host PC sees a new removable drive named **PIBOOK**
 5. The user copies ebook files onto the drive and safely ejects it
@@ -792,7 +804,7 @@ The `stall=0` parameter prevents USB protocol stalls that confuse some host oper
 PiBook has two levels of power management:
 
 **Software sleep** (POWER short press):
-- The application moves to `State.SLEEP` and queues the home screen to the display asynchronously (non-blocking)
+- The application moves to `State.SLEEP` and queues the sleep image to the display asynchronously (non-blocking)
 - Button polling continues — **any button press wakes the device**; the wake press is consumed and does not perform its normal action
 - The Pi CPU remains fully active; this is application-level sleep only, not a hardware suspend
 - A sleep watchdog thread monitors inactivity and triggers sleep automatically after `sleep_timeout` seconds (**default: 0 = disabled**; set to e.g. 300 in `settings.yaml` once the POWER button is wired)
@@ -808,21 +820,21 @@ PiBook has two levels of power management:
 
 ## 10. Configuration Reference
 
-All configurable values live in `config/settings.yaml`. Changes take effect on the next application start (no hot-reload).
+All configurable values live in `config/settings.yaml`. Changes take effect on the next application start (no hot-reload). A runtime overlay at `~/.pibook/prefs.yaml` stores per-book font preferences written by `config.set(..., persist=True)` and is merged on top of `settings.yaml` at startup.
 
 ```yaml
 display:
-  width: 480          # Logical render width in pixels (portrait orientation)
-  height: 800         # Logical render height in pixels (portrait orientation)
+  width: 480          # Logical render width in pixels (portrait canvas)
+  height: 800         # Logical render height in pixels (portrait canvas)
   rotation: -90       # Degrees: -90 rotates portrait render to landscape hardware
-  cs_pin: 8           # BCM GPIO for SPI CS    (RPi pin 24 → FPC pin 12)
-  dc_pin: 25          # BCM GPIO for D/C        (RPi pin 22 → FPC pin 11)
-  reset_pin: 17       # BCM GPIO for RST        (RPi pin 11 → FPC pin 10)
-  busy_pin: 23        # BCM GPIO for BUSY       (RPi pin 16 → FPC pin 9)
-  refresh_mode: fast  # "full" (~3s) | "fast" (~1.5s) | "partial" (~0.3s)
+  cs_pin: 8           # BCM GPIO for SPI CS    (Bonnet fixed — GPIO8 / RPi pin 24)
+  dc_pin: 22          # BCM GPIO for D/C        (Bonnet fixed — GPIO22 / RPi pin 15)
+  reset_pin: 27       # BCM GPIO for RST        (Bonnet fixed — GPIO27 / RPi pin 13)
+  busy_pin: 17        # BCM GPIO for BUSY       (Bonnet fixed — GPIO17 / RPi pin 11)
+  refresh_mode: full  # "full" (~3s) | "fast" (~1.5s, not yet validated) | "partial"
 
 reader:
-  font_size: 16       # Default body font size in points
+  font_size: 18       # Default body font size in points
   font_family: serif  # Font family: "serif" or "sans"
   line_spacing: 1.4   # Line height multiplier (1.0 = no extra spacing)
   margin_x: 30        # Left and right text margin in pixels
@@ -849,10 +861,19 @@ transfer:
   # USB image size is fixed at 4 GB by setup.sh and is not runtime-configurable
 
 power:
-  sleep_timeout: 0    # Auto-sleep after N seconds of inactivity (0 = disabled)
+  sleep_timeout: 300  # Auto-sleep after N seconds of inactivity (0 = disabled)
+
+images:
+  splash: images/pibook.jpg   # Home screen image (480×580 px recommended)
+  sleep: images/sleeping.jpg  # Sleep screen image (scaled to fill display)
+
+logging:
+  debug: false        # Set true to enable DEBUG-level output (default: INFO only)
 ```
 
 **Portrait mode:** The Adafruit 6396 hardware panel is landscape (800×480). PiBook renders pages at 480×800 (portrait), then rotates the image −90° inside `inky_driver` before sending it to the hardware. The `display.width`/`height` settings reflect the logical render canvas, not the physical panel dimensions.
+
+**`refresh_mode`:** Only `full` is confirmed working on this panel. `fast` and `partial` modes use register LUT waveforms that have not yet been validated on hardware — they produce display artifacts and are disabled by default. See `ISSUES.md` [019].
 
 ---
 
@@ -861,8 +882,7 @@ power:
 ### 11.1 Prerequisites
 
 - Raspberry Pi Zero 2 W
-- Adafruit 6396 7.5" eInk display + passive 24-pin 0.5mm FPC breakout + FPC cable
-- Display wired to RPi GPIO header per `docs/hardware_wiring.md`
+- Adafruit 6396 7.5" eInk display + Adafruit E-Ink Bonnet 6418
 - microSD card (16 GB+ recommended)
 - Raspberry Pi OS Lite 64-bit, freshly flashed and booted
 - Network access (WiFi configured in Pi Imager advanced settings)
@@ -883,8 +903,8 @@ ssh pi@pibook.local
 **Clone and run setup:**
 
 ```bash
-git clone <repo-url> ~/workspace/ePaper
-cd ~/workspace/ePaper
+git clone <repo-url> ~/workspace/PiBook
+cd ~/workspace/PiBook
 bash setup.sh
 sudo reboot
 ```
@@ -893,18 +913,17 @@ PiBook starts automatically after reboot. The web UI is available at `http://pib
 
 ### 11.3 What setup.sh Does
 
-`setup.sh` runs the following steps in order:
+`setup.sh` runs the following 9 steps in order:
 
-1. **System packages** — installs `python3-venv`, `python3-dev`, `libopenjp2-7`, `libopenblas-dev`, `fonts-liberation`, `dosfstools`, `swig`, `liblgpio-dev` via `apt`
-2. **Enable SPI** — runs `raspi-config nonint do_spi 0` (required for UC8179 display communication)
-3. **Boot config** — appends `dtoverlay=dwc2` (USB OTG) to `/boot/firmware/config.txt` (Bookworm) or `/boot/config.txt` (older OS)
-4. **Python venv** — creates `.venv/` and upgrades pip
-5. **Python packages** — installs all packages from `requirements.txt`
-6. **Books directory** — creates `~/Books/`
-7. **USB modules** — appends `dwc2` to `/etc/modules`
-8. **USB image** — creates `/data/pibook.img` (4 GB, FAT32, labeled PIBOOK) using `dd` + `mkdosfs`
-9. **Systemd service** — writes `/etc/systemd/system/pibook.service` with correct paths for the current user and enables it
-10. **Sudo permissions** — writes `/etc/sudoers.d/pibook` allowing passwordless `shutdown`, `modprobe`, `rmmod`, `/bin/mount`, `/bin/umount`, `/usr/bin/mount`, `/usr/bin/umount` for the current user
+1. **System packages** — installs `python3-pip`, `python3-venv`, `python3-dev`, `libopenjp2-7`, `libopenblas-dev`, `fonts-liberation`, `dosfstools`, `swig`, `liblgpio-dev` via `apt`
+2. **Enable SPI and I2C** — runs `raspi-config nonint do_spi 0` and `do_i2c 0` (SPI required for UC8179 display; I2C available on the Bonnet STEMMA QT port)
+3. **Python venv** — creates `.venv/` at the project root and upgrades pip
+4. **Python packages** — installs all packages from `requirements.txt`
+5. **Books directory** — creates `~/Books/`
+6. **Boot config and kernel modules** — appends `dtoverlay=dwc2` (USB OTG) and `dtoverlay=spi0-0cs` (releases GPIO8/SPI CE0 from hardware control so `adafruit_epd` can manage it) to `/boot/firmware/config.txt`; adds `dwc2` and `g_mass_storage` to `/etc/modules`
+7. **USB image** — creates `/data/pibook.img` (4 GB, FAT32, labeled PIBOOK) using `dd` + `mkdosfs`
+8. **Systemd service** — writes `/etc/systemd/system/pibook.service` with correct paths for the current user and enables it
+9. **Sudo permissions** — writes `/etc/sudoers.d/pibook` allowing passwordless `shutdown`, `modprobe`, `rmmod`, `mount`, `umount`, and `nmcli` for the current user
 
 **Service management:**
 
@@ -975,13 +994,19 @@ img.save("/tmp/test_page.png")
 ## 13. Project Structure
 
 ```
-ePaper/
+PiBook/
 ├── README.md                       This file
+├── ISSUES.md                       Open and resolved bug/limitation tracker
+├── CLAUDE.md                       Guidance for AI-assisted development
 ├── requirements.txt                Python package dependencies
 ├── setup.sh                        One-time system setup script
-├── images/                         Display images (splash, sleep, etc.)
-│   ├── pibook.jpg                  Home screen splash image (scaled to display width)
-│   └── sleep.jpg                   Sleep screen image (scaled to fill display)
+├── hardware_wiring.md              GPIO pinout, button wiring, assembly notes
+├── setup_guide.md                  Step-by-step Pi OS and software setup
+├── display-migration-uc8179.md     Notes on migrating from Inky Impression to UC8179
+│
+├── images/                         Display images (splash, sleep)
+│   ├── pibook.jpg                  Home screen splash image (480×580 px ideal)
+│   └── sleeping.jpg                Sleep screen image (scaled to fill display)
 │
 ├── config/
 │   └── settings.yaml               User-editable configuration
@@ -994,9 +1019,11 @@ ePaper/
 │                                   Place LiberationSerif-Regular.ttf etc. here
 │                                   to override system fonts
 │
-├── docs/
-│   ├── hardware_wiring.md          GPIO pinout, button wiring, assembly notes
-│   └── setup_guide.md              Step-by-step Pi OS and software setup
+├── docs/                           Additional documentation
+│
+├── tests/
+│   ├── test_renderer_mock.py       Off-hardware renderer tests
+│   └── test_eink_bonnet.py         Hardware-only display tests (Pi only)
 │
 └── src/
     ├── main.py                     Entry point — wires subsystems, starts threads
@@ -1013,7 +1040,8 @@ ePaper/
     │   ├── epub_reader.py          EPUB 2/3 (ebooklib + BeautifulSoup4)
     │   ├── pymupdf_reader.py       PDF, MOBI, AZW, FB2, CBZ, CBR, XPS (PyMuPDF)
     │   ├── txt_reader.py           Plain text and HTML
-    │   └── rtf_reader.py           RTF (striprtf)
+    │   ├── rtf_reader.py           RTF (striprtf)
+    │   └── md_reader.py            Markdown (markdown-it-py)
     │
     ├── storage/
     │   ├── __init__.py
@@ -1027,36 +1055,36 @@ ePaper/
     ├── transfer/
     │   ├── __init__.py
     │   ├── web_server.py           Flask web UI on port 8080
-    │   └── usb_gadget.py           g_mass_storage enable/disable
+    │   ├── usb_gadget.py           g_mass_storage enable/disable
+    │   └── wifi_manager.py         NetworkManager wrapper (nmcli)
     │
     └── ui/
         ├── __init__.py
-        ├── app.py                  App state machine, screen routing
-        └── screens/
-            └── __init__.py
+        └── app.py                  App state machine, screen routing
 ```
 
 ---
 
 ## 14. Dependencies
 
-All dependencies are pinned to minimum versions in `requirements.txt`. The table below explains why each package was chosen.
+All dependencies are listed in `requirements.txt`. The table below explains why each package was chosen.
 
 | Package | Version | Purpose | Rationale |
 |---------|---------|---------|-----------|
-| `adafruit-blinka` | latest | Hardware abstraction layer for CircuitPython libraries on Linux | Required by `adafruit-circuitpython-uc8179` to access SPI/GPIO on Raspberry Pi |
-| `adafruit-circuitpython-uc8179` | latest | UC8179 eInk display driver | Official Adafruit CircuitPython driver; supports full, fast, and partial refresh modes |
+| `adafruit-blinka` | latest | Hardware abstraction layer for CircuitPython libraries on Linux | Required by `adafruit-circuitpython-epd` to access SPI/GPIO on Raspberry Pi |
+| `adafruit-circuitpython-epd` | latest | ePaper display driver for the UC8179 controller | Official Adafruit CircuitPython EPD library; `power_up()` / `write_ram()` / `update()` are the only sequence confirmed to drive this panel |
 | `lgpio` | ≥ 0.2 | GPIO backend for gpiozero on Bookworm | Replaces the deprecated `RPi.GPIO` on 64-bit Pi OS; requires `liblgpio-dev` and `swig` to build |
 | `pillow` | ≥ 10.0.0 | Image composition and font rendering | Industry standard PIL fork; used for all screen rendering |
 | `ebooklib` | ≥ 0.18 | EPUB 2/3 parsing | Most complete Python EPUB library; handles spine, TOC, and metadata |
 | `beautifulsoup4` | ≥ 4.12 | HTML parsing within EPUB chapters | Required by ebooklib for XHTML content extraction |
 | `PyMuPDF` | ≥ 1.24.0 | PDF, MOBI, FB2, CBZ, CBR, XPS | Single library supporting 9 formats; renders to PIL Image natively |
 | `striprtf` | ≥ 0.0.26 | RTF to plain text conversion | Lightweight; no native Python RTF library with better support exists |
+| `markdown-it-py` | ≥ 3.0 | Markdown parsing | Spec-compliant CommonMark parser with table extension; produces a token stream that MDReader walks to emit sentinel-tagged paragraphs |
 | `gpiozero` | ≥ 2.0 | GPIO button handling | Official Raspberry Pi recommended library; Pythonic API, no cleanup needed |
 | `flask` | ≥ 3.0 | WiFi web server | Lightweight WSGI framework; ideal for embedded single-user web UIs |
 | `pyyaml` | ≥ 6.0 | Configuration file parsing | Standard YAML library; `config/settings.yaml` is human-editable |
 | `lxml` | ≥ 5.0 | Fast XML/HTML parser backend | Used by BeautifulSoup4 for EPUB HTML parsing; significantly faster than html.parser |
-| `qrcode` | ≥ 7.4 | QR code generation | Optional — for displaying the web UI URL as a QR code on the Settings screen |
+| `qrcode` | ≥ 7.4 | QR code generation | Optional — for displaying the web UI URL as a QR code on the WiFi Setup screen |
 
 ---
 
@@ -1107,7 +1135,7 @@ Set `power.sleep_timeout: 0` in `config/settings.yaml`.
 
 **Current limitations:**
 
-- **Ghosting management.** The UC8179 requires a full refresh (~3s) every 5 consecutive fast/partial refreshes to prevent image ghosting. This is enforced automatically in `inky_driver`. Heavy use will occasionally trigger a slower full refresh mid-session.
+- **Fast refresh not yet working.** `refresh_mode: fast` was implemented using register LUT waveforms sourced from GxEPD2, but hardware testing revealed the second and subsequent refreshes produce an inverted display with ghosting artifacts. The root cause is likely incorrect waveform byte values for this specific panel. `refresh_mode: full` (~3s) is the only confirmed-working mode. See `ISSUES.md` [019].
 - **Temperature sensitivity.** UC8179 refresh times are rated at 25°C. In cold environments (below ~10°C) refreshes may take significantly longer.
 - **MOBI/AZW DRM.** Files purchased from Amazon with DRM enabled cannot be opened. Only DRM-free MOBI/AZW files are supported.
 - **Book loading time.** Opening a book for the first time (or after a font-size change) requires paginating the full text, which takes 5–10 seconds on a Zero 2 W. The display shows the previous screen during this time.
@@ -1120,10 +1148,10 @@ Set `power.sleep_timeout: 0` in `config/settings.yaml`.
 - **Table of contents navigation** (jump-to-chapter menu in reader via SELECT long press)
 - **Bookmarks** (mark pages and jump between them)
 - **Search** within a book (text search with page jump)
-- **WiFi hotspot mode** (Pi broadcasts its own AP so transfer works without an existing network)
 - **Battery level indicator** on the home and settings screens (requires PiJuice or similar)
 - **Multiple font options** (allow choosing between bundled fonts)
 - **OPDS catalog server** (expose the library as a standard OPDS feed for Calibre and other clients)
+- **Fast refresh validation** (correct LUT waveform values for the GDEW075T7 panel to enable ~1.5s page turns)
 
 ---
 
@@ -1141,4 +1169,4 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ---
 
-*PiBook is an independent open source project and is not affiliated with Pimoroni, the Raspberry Pi Foundation, or Amazon.*
+*PiBook is an independent open source project and is not affiliated with Adafruit, the Raspberry Pi Foundation, or Amazon.*
