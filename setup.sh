@@ -73,6 +73,10 @@ if [ -n "$BOOT_CONFIG" ]; then
     if ! grep -q "hdmi_blanking" "$BOOT_CONFIG"; then
         echo "hdmi_blanking=2" | sudo tee -a "$BOOT_CONFIG"
     fi
+    # No camera attached — skip CSI bus probe at boot
+    if ! grep -q "camera_auto_detect" "$BOOT_CONFIG"; then
+        echo "camera_auto_detect=0" | sudo tee -a "$BOOT_CONFIG"
+    fi
 else
     echo "  Warning: boot config.txt not found. Skipping boot overlays."
 fi
