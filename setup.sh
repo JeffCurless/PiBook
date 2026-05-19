@@ -65,6 +65,14 @@ if [ -n "$BOOT_CONFIG" ]; then
     if ! grep -q "dtoverlay=spi0-0cs" "$BOOT_CONFIG"; then
         echo "dtoverlay=spi0-0cs" | sudo tee -a "$BOOT_CONFIG"
     fi
+    # Power saving: disable Bluetooth at hardware level (frees mini-UART)
+    if ! grep -q "dtoverlay=disable-bt" "$BOOT_CONFIG"; then
+        echo "dtoverlay=disable-bt" | sudo tee -a "$BOOT_CONFIG"
+    fi
+    # Power saving: allow HDMI to power off when blanked by tvservice
+    if ! grep -q "hdmi_blanking" "$BOOT_CONFIG"; then
+        echo "hdmi_blanking=2" | sudo tee -a "$BOOT_CONFIG"
+    fi
 else
     echo "  Warning: boot config.txt not found. Skipping boot overlays."
 fi
@@ -87,16 +95,40 @@ else
     echo "  USB image already exists: $USB_IMAGE"
 fi
 
-# 8. Systemd service
-echo "[8/9] Installing systemd service..."
+# 8. Systemd services
+echo "[8/9] Installing systemd services..."
 # Update the ExecStart path in the service file to match current install location
 PYTHON_BIN="$VENV/bin/python"
 MAIN_SCRIPT="$SCRIPT_DIR/src/main.py"
 
+# 8a. Power-saving service (runs as root before pibook starts)
+POWER_SERVICE_DEST="/etc/systemd/system/pibook-power.service"
+POWER_SCRIPT="$SCRIPT_DIR/scripts/power_save.sh"
+chmod +x "$POWER_SCRIPT"
+
+sudo tee "$POWER_SERVICE_DEST" > /dev/null <<EOF
+[Unit]
+Description=PiBook Power Saving
+DefaultDependencies=no
+After=sysinit.target
+Before=pibook.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash $POWER_SCRIPT
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+echo "  Power-saving service installed."
+
+# 8b. Main PiBook service
 sudo tee "$SERVICE_DEST" > /dev/null <<EOF
 [Unit]
 Description=PiBook eReader
-After=network.target
+After=network.target pibook-power.service
 
 [Service]
 ExecStart=$PYTHON_BIN $MAIN_SCRIPT
@@ -110,8 +142,8 @@ WantedBy=multi-user.target
 EOF
 
 sudo systemctl daemon-reload
-sudo systemctl enable pibook.service
-echo "  Service installed and enabled."
+sudo systemctl enable pibook-power.service pibook.service
+echo "  Services installed and enabled."
 
 # 9. sudoers for shutdown/modprobe/nmcli without password
 echo "[9/9] Configuring sudo permissions..."

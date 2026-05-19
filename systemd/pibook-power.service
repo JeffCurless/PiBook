@@ -1,0 +1,13 @@
+[Unit]
+Description=PiBook Power Saving
+DefaultDependencies=no
+After=sysinit.target
+Before=pibook.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash PIBOOK_SCRIPT_DIR/scripts/power_save.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
