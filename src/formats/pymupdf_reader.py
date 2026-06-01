@@ -35,17 +35,44 @@ class PyMuPDFReader(BookReader):
         super().__init__(path)
         self._doc: Optional[fitz.Document] = None
         self._meta = BookMeta()
-        self._pages: list = []        # list[list[str]] or list[int] (doc page indices for images)
+        self._pages: list = []           # list[list[str]] or list[int] (doc page indices for images)
+        self._raw_paragraphs: list = []  # flat paragraph list before pagination (text books only)
         self._image_based = False
 
-    def load(self) -> BookMeta:
+    def load(self, book_id: int = 0) -> BookMeta:
         """Open the document, extract metadata/cover/TOC, and build the page list.
 
+        If book_id > 0 and a matching struct cache entry exists, restores pages from
+        the cache and skips all file parsing — reducing open time to < 0.5s.
         For image-based formats (CBZ, CBR, scanned PDF), self._pages holds document
         page indices.  For text formats, self._pages holds paginated paragraph lists.
         Sets self._loaded = True and returns BookMeta.
         """
+        import time
+
+        # Fast path: struct cache hit skips fitz.open + text extraction + pagination.
+        # Image-based books always fall through (they need self._doc for rendering).
+        if book_id > 0:
+            from storage import struct_cache
+            font_size   = config.get("reader", "font_size",   20)
+            font_family = config.get("reader", "font_family", "serif")
+            cached = struct_cache.get(book_id, font_size, font_family)
+            if cached:
+                self._meta.title  = cached["title"]
+                self._meta.author = cached["author"]
+                self._meta.format = cached["format"]
+                self._pages       = cached["pages"]
+                self._image_based = False
+                self._loaded = True
+                log.debug("Struct cache hit: %s (%d pages, %dpt %s)",
+                          self._meta.title, len(self._pages), font_size, font_family)
+                return self._meta
+
+        t0 = time.monotonic()
+
         self._doc = fitz.open(self.path)
+        t_open = time.monotonic()
+        log.debug("LOAD fitz.open: %.1fs  (%s)", t_open - t0, self.path)
 
         ext = self.path.rsplit(".", 1)[-1].lower()
         self._meta.format = ext.upper()
@@ -63,20 +90,36 @@ class PyMuPDFReader(BookReader):
             {"title": entry[1], "page": entry[2]}
             for entry in self._doc.get_toc()
         ]
+        t_meta = time.monotonic()
+        log.debug("LOAD metadata+cover+TOC: %.1fs", t_meta - t_open)
 
         # Detect if image-based
         self._image_based = f".{ext}" in _IMAGE_FORMATS or self._is_scanned()
         if self._image_based:
-            # One display page per document page
+            # One display page per document page — no struct cache for image books
             self._pages = list(range(self._doc.page_count))
         else:
-            # Extract text and paginate
+            font_size   = config.get("reader", "font_size",   20)
+            font_family = config.get("reader", "font_family", "serif")
             all_paragraphs = self._extract_all_text()
-            self._pages = _paginate_paragraphs(all_paragraphs)
+            t_extract = time.monotonic()
+            log.debug("LOAD _extract_all_text: %.1fs  (%d paragraphs)", t_extract - t_meta, len(all_paragraphs))
+            self._raw_paragraphs = all_paragraphs  # expose for background pre-pagination
+            self._pages = _paginate_paragraphs(all_paragraphs, font_size=font_size, font_family=font_family)
+            t_paginate = time.monotonic()
+            log.debug("LOAD _paginate_paragraphs: %.1fs  (%d pages)", t_paginate - t_extract, len(self._pages))
+
+            if book_id > 0:
+                from storage import struct_cache
+                struct_cache.put(book_id, font_size, font_family,
+                                 {"title": self._meta.title, "author": self._meta.author,
+                                  "format": self._meta.format},
+                                 self._pages)
 
         self._loaded = True
-        log.info("%s loaded: %s — %d pages (image=%s)",
-                 self._meta.format, self._meta.title, len(self._pages), self._image_based)
+        log.info("%s loaded: %s — %d pages (image=%s)  total=%.1fs",
+                 self._meta.format, self._meta.title, len(self._pages),
+                 self._image_based, time.monotonic() - t0)
         return self._meta
 
     def page_count(self) -> int:

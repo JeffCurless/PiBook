@@ -7,12 +7,18 @@ directory for new/removed files.
 import sqlite3
 import logging
 import os
+import threading
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
 import config
 from formats import SUPPORTED_EXTENSIONS, get_reader
+
+# Font combinations pre-paginated in the background after each import.
+# Mirrors the sizes cycled by SELECT in the reader UI.
+_FONT_SIZES    = [16, 18, 20, 22, 24, 28]
+_FONT_FAMILIES = ["serif", "sans"]
 
 log = logging.getLogger(__name__)
 
@@ -76,10 +82,16 @@ def scan_books() -> int:
     """Scan BOOKS_DIR for supported files, adding or updating changed ones.
 
     Files whose mtime+size match the stored signature are skipped entirely.
+    For new or changed text-based books, saves the default-font struct cache
+    immediately and spawns a background thread to pre-paginate all remaining
+    font combinations — so book-open time drops to < 0.5s.
     Returns the number of newly added books.
     """
     config.BOOKS_DIR.mkdir(parents=True, exist_ok=True)
     added = skipped = updated = 0
+    prepaginate_tasks = []  # (book_id, raw_paragraphs, meta_dict, font_size, font_family)
+    default_font_size   = config.get("reader", "font_size",   20)
+    default_font_family = config.get("reader", "font_family", "serif")
 
     with _conn() as c:
         # Map path → (id, stored_sig) for quick lookup
@@ -105,10 +117,15 @@ def scan_books() -> int:
                     stored_id = None
 
                 # Parse metadata (new file or file has changed)
+                current_pages = []
+                raw_paragraphs = None
                 try:
                     reader = get_reader(full_path)
                     meta = reader.load()
                     total = reader.page_count()
+                    # Capture before close — close() releases file handles but leaves _pages intact
+                    current_pages  = list(getattr(reader, '_pages',          []))
+                    raw_paragraphs = list(getattr(reader, '_raw_paragraphs', []) or []) or None
                     reader.close()
                 except Exception as e:
                     log.warning("Failed to load %s: %s", full_path, e)
@@ -119,22 +136,34 @@ def scan_books() -> int:
                     })()
                     total = 0
 
+                book_id = None
                 if stored_id is not None:
                     c.execute(
                         "UPDATE books SET title=?, author=?, format=?, total_pages=?, file_sig=? WHERE id=?",
                         (meta.title, meta.author, meta.format, total, sig, stored_id),
                     )
+                    book_id = stored_id
                     updated += 1
                     log.info("Updated: %s", meta.title)
                 else:
-                    c.execute(
+                    cursor = c.execute(
                         "INSERT OR IGNORE INTO books "
                         "(path, title, author, format, total_pages, file_sig, added_at) "
                         "VALUES (?, ?, ?, ?, ?, ?, ?)",
                         (full_path, meta.title, meta.author, meta.format, total, sig, _now()),
                     )
+                    book_id = cursor.lastrowid
                     added += 1
                     log.info("Added: %s", meta.title)
+
+                # Save default-font struct cache immediately; schedule remaining fonts in background
+                if book_id and current_pages and raw_paragraphs is not None:
+                    from storage import struct_cache
+                    meta_dict = {"title": meta.title, "author": meta.author, "format": meta.format}
+                    struct_cache.put(book_id, default_font_size, default_font_family, meta_dict, current_pages)
+                    prepaginate_tasks.append(
+                        (book_id, raw_paragraphs, meta_dict, default_font_size, default_font_family)
+                    )
 
     # Remove records for deleted files
     with _conn() as c:
@@ -144,7 +173,45 @@ def scan_books() -> int:
                 log.info("Removed missing book id=%d", row["id"])
 
     log.info("Library scan complete: %d added, %d updated, %d unchanged", added, updated, skipped)
+
+    # Spawn daemon thread to pre-paginate remaining 11 font/size combos per book
+    if prepaginate_tasks:
+        threading.Thread(
+            target=_prepaginate_bg,
+            args=(prepaginate_tasks,),
+            daemon=True,
+            name="prepaginate",
+        ).start()
+        log.info("Background pre-pagination started for %d book(s)", len(prepaginate_tasks))
+
     return added
+
+
+def _prepaginate_bg(tasks: list) -> None:
+    """Background worker: paginate all font/size combinations for imported books.
+
+    Runs after scan_books() so upload responds immediately while the Pi Zero
+    paginates all 12 font combos (~60-90s total). Each result is saved to
+    struct_cache so future opens at any font are instant.
+    """
+    from formats.epub_reader import _paginate_paragraphs
+    from storage import struct_cache
+    for book_id, raw_paragraphs, meta_dict, skip_size, skip_family in tasks:
+        for size in _FONT_SIZES:
+            for family in _FONT_FAMILIES:
+                if size == skip_size and family == skip_family:
+                    continue  # already saved in main thread
+                if struct_cache.get(book_id, size, family):
+                    continue  # already cached from a previous scan
+                try:
+                    pages = _paginate_paragraphs(raw_paragraphs, font_size=size, font_family=family)
+                    struct_cache.put(book_id, size, family, meta_dict, pages)
+                    log.debug("Pre-paginated book_id=%d %dpt %s → %d pages",
+                              book_id, size, family, len(pages))
+                except Exception as e:
+                    log.warning("Pre-pagination failed book_id=%d %dpt %s: %s",
+                                book_id, size, family, e)
+    log.info("Background pre-pagination complete for %d book(s)", len(tasks))
 
 
 def list_books(sort_by: str = "title") -> list[sqlite3.Row]:
@@ -174,8 +241,9 @@ def delete_book(book_id: int) -> bool:
         if path.exists():
             path.unlink()
         c.execute("DELETE FROM books WHERE id = ?", (book_id,))
-    from storage import page_cache
+    from storage import page_cache, struct_cache
     page_cache.invalidate_book(book_id)
+    struct_cache.invalidate(book_id)
     return True
 
 

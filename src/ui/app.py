@@ -321,47 +321,42 @@ class App:
         self._goto_settings()
 
     def _open_book(self, book_id: int) -> None:
-        """Open a book by ID: load the reader, restore saved page and font, enter READER state.
-
-        If the saved font differs from the current setting, the book is re-paginated so
-        the layout matches the stored per-book preference.
-        """
+        """Open a book by ID: restore saved font, load+paginate once, enter READER state."""
         row = library_db.get_book(book_id)
         if not row:
             return
+
+        # Restore saved font settings BEFORE load() so pagination uses the right font.
+        # Previously this happened after load(), causing a second full pagination pass
+        # whenever the saved font differed from the current font (~14s extra on Pi Zero).
+        saved = library_db.get_reading_state(book_id)
+        if saved["font_size"] > 0 and saved["font_size"] != self._font_size:
+            self._font_size = saved["font_size"]
+            config.set("reader", "font_size", self._font_size)
+        if saved.get("font_family") and saved["font_family"] != self._font_family:
+            self._font_family = saved["font_family"]
+            config.set("reader", "font_family", self._font_family)
 
         # Close any currently open book
         if self._reader:
             self._reader.close()
             self._reader = None
 
+        t0 = time.monotonic()
         try:
             self._reader = get_reader(row["path"])
-            self._meta = self._reader.load()
+            self._meta = self._reader.load(book_id)
         except Exception as e:
             log.error("Failed to open book id=%d: %s", book_id, e)
             return
 
         self._current_book_id = book_id
         self._total_pages = self._reader.page_count()
-        saved = library_db.get_reading_state(book_id)
-        self._page_index = saved["page_index"]
-        # Restore per-book font settings; repaginate if either changed
-        needs_repaginate = False
-        if saved["font_size"] > 0 and saved["font_size"] != self._font_size:
-            self._font_size = saved["font_size"]
-            config.set("reader", "font_size", self._font_size)
-            needs_repaginate = True
-        if saved.get("font_family") and saved["font_family"] != self._font_family:
-            self._font_family = saved["font_family"]
-            config.set("reader", "font_family", self._font_family)
-            needs_repaginate = True
-        if needs_repaginate:
-            self._reader.close()
-            self._reader = get_reader(row["path"])
-            self._meta = self._reader.load()
-            self._total_pages = self._reader.page_count()
-            self._page_index = min(saved["page_index"], max(0, self._total_pages - 1))
+        self._page_index = min(saved["page_index"], max(0, self._total_pages - 1))
+        log.info("Book opened in %.1fs: %s (%d pages, font=%dpt %s)",
+                 time.monotonic() - t0,
+                 self._meta.title, self._total_pages,
+                 self._font_size, self._font_family)
         self._state = State.READER
         self._refresh_display()
 
@@ -402,6 +397,17 @@ class App:
         if self._reader:
             library_db.save_reading_state(self._current_book_id, self._page_index, self._font_size, self._font_family)
             self._reader.close()
+        offscreen_path = config.resolve_image_path("offscreen")
+        if offscreen_path.exists():
+            from PIL import Image
+            W, H = config.DISPLAY_WIDTH, config.DISPLAY_HEIGHT
+            img = Image.open(str(offscreen_path)).convert("RGB")
+            scale = max(W / img.width, H / img.height)
+            img = img.resize((int(img.width * scale), int(img.height * scale)), Image.LANCZOS)
+            x_off = (img.width - W) // 2
+            y_off = (img.height - H) // 2
+            img = img.crop((x_off, y_off, x_off + W, y_off + H))
+            inky_driver.show(img)
         subprocess.run(["sudo", "shutdown", "-h", "now"])
 
     def _show_reader_menu(self) -> None:
@@ -467,7 +473,7 @@ class App:
         self._reader = None
         try:
             self._reader = get_reader(row["path"])
-            self._meta = self._reader.load()
+            self._meta = self._reader.load(self._current_book_id)
             self._total_pages = self._reader.page_count()
             saved = library_db.get_reading_state(self._current_book_id)
             self._page_index = min(saved["page_index"], max(0, self._total_pages - 1))

@@ -1,0 +1,75 @@
+"""Structural page cache for text-based books.
+
+Stores the output of _paginate_paragraphs() (list[list[str]]) alongside basic
+metadata (title, author, format) as a JSON file keyed by
+(book_id, font_size, font_family, display dimensions).
+
+A cache hit in load() lets a reader skip fitz.open(), _extract_all_text(), and
+_paginate_paragraphs() entirely — reducing ~14s book-open time to < 0.5s.
+
+Cache location: ~/.pibook/cache/struct/
+"""
+
+import hashlib
+import json
+import logging
+from pathlib import Path
+
+import config
+
+log = logging.getLogger(__name__)
+
+_STRUCT_DIR = Path(config.CACHE_DIR) / "struct"
+
+
+def _cache_path(book_id: int, font_size: int, font_family: str) -> Path:
+    key = f"{book_id}_{font_size}_{font_family}_{config.DISPLAY_WIDTH}x{config.DISPLAY_HEIGHT}"
+    h = hashlib.md5(key.encode()).hexdigest()[:12]
+    return _STRUCT_DIR / f"{book_id}_{h}.json"
+
+
+def get(book_id: int, font_size: int, font_family: str) -> "dict | None":
+    """Return cached struct dict or None on miss/corruption."""
+    p = _cache_path(book_id, font_size, font_family)
+    if not p.exists():
+        return None
+    try:
+        with open(p, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        p.unlink(missing_ok=True)
+        return None
+
+
+def put(book_id: int, font_size: int, font_family: str, meta: dict, pages: list) -> None:
+    """Write paginated pages + metadata to the struct cache."""
+    _STRUCT_DIR.mkdir(parents=True, exist_ok=True)
+    p = _cache_path(book_id, font_size, font_family)
+    try:
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "title":  meta.get("title", ""),
+                    "author": meta.get("author", ""),
+                    "format": meta.get("format", ""),
+                    "pages":  pages,
+                },
+                f,
+                ensure_ascii=False,
+            )
+    except Exception as e:
+        log.warning("struct_cache write failed book_id=%d %dpt %s: %s",
+                    book_id, font_size, font_family, e)
+        p.unlink(missing_ok=True)
+
+
+def invalidate(book_id: int) -> None:
+    """Delete all struct cache entries for book_id."""
+    if not _STRUCT_DIR.exists():
+        return
+    count = 0
+    for p in _STRUCT_DIR.glob(f"{book_id}_*.json"):
+        p.unlink(missing_ok=True)
+        count += 1
+    if count:
+        log.debug("struct_cache: invalidated %d entries for book_id=%d", count, book_id)

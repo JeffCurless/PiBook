@@ -39,11 +39,12 @@ transfer:
   # Note: USB image size is set once by setup.sh (hardcoded to 4 GB) and is not runtime-configurable
 
 power:
-  sleep_timeout: 300     # Seconds of inactivity before sleep (0 = never/disabled)
+  sleep_timeout: 300                # Seconds of inactivity before sleep (0 = never/disabled)
 
 images:
-  splash: "images/pibook.jpg"   # Displayed on startup/home screen (relative to project root, or absolute path)
-  sleep: "images/sleeping.jpg"  # Displayed when the device sleeps (relative to project root, or absolute path)
+  splash: "images/pibook.jpg"       # Displayed on startup/home screen (relative to project root, or absolute path)
+  sleep: "images/sleeping.jpg"      # Displayed when the device sleeps (relative to project root, or absolute path)
+  offscreen: "images/poweroff.jpg"  # Displayed just before shutdown; leave blank to keep current display as-is
 
 logging:
-  debug: false                  # Set to true to enable DEBUG-level log output (default: INFO only)
+  debug: true                       # DEBUG enabled: button timing, display timing, and GPIO events are logged

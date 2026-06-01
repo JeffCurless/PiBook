@@ -29,8 +29,12 @@ class BookReader(ABC):
         self._loaded = False
 
     @abstractmethod
-    def load(self) -> BookMeta:
-        """Parse the book and return metadata. Must be called before get_page()."""
+    def load(self, book_id: int = 0) -> BookMeta:
+        """Parse the book and return metadata. Must be called before get_page().
+
+        If book_id > 0 and a matching struct cache entry exists, returns immediately
+        without re-parsing or re-paginating the file.
+        """
 
     @abstractmethod
     def page_count(self) -> int:

@@ -56,14 +56,32 @@ class EPUBReader(BookReader):
         super().__init__(path)
         self._book: Optional[epub.EpubBook] = None
         self._pages: list[list[str]] = []  # each element = list of paragraphs for one display page
+        self._raw_paragraphs: list[str] = []  # flat paragraph list before pagination
         self._meta = BookMeta(format="EPUB")
 
-    def load(self) -> BookMeta:
+    def load(self, book_id: int = 0) -> BookMeta:
         """Parse the EPUB, extract metadata/cover/TOC, and paginate all spine content.
 
+        If book_id > 0 and a matching struct cache entry exists, restores pages from
+        the cache and skips all file parsing — reducing open time to < 0.5s.
         Populates self._pages (list of paragraph lists) and self._meta.
         Sets self._loaded = True. Returns BookMeta for the library scanner.
         """
+        if book_id > 0:
+            from storage import struct_cache
+            font_size   = config.get("reader", "font_size",   20)
+            font_family = config.get("reader", "font_family", "serif")
+            cached = struct_cache.get(book_id, font_size, font_family)
+            if cached:
+                self._meta.title  = cached["title"]
+                self._meta.author = cached["author"]
+                self._meta.format = cached["format"]
+                self._pages       = cached["pages"]
+                self._loaded = True
+                log.debug("Struct cache hit: %s (%d pages, %dpt %s)",
+                          self._meta.title, len(self._pages), font_size, font_family)
+                return self._meta
+
         self._book = epub.read_epub(self.path, options={"ignore_ncx": False})
 
         # Metadata
@@ -78,10 +96,21 @@ class EPUBReader(BookReader):
         # TOC
         self._meta.toc = self._extract_toc()
 
-        # Content → pages
-        self._pages = self._build_pages()
+        # Content → pages (two steps so raw paragraphs are accessible for pre-pagination)
+        font_size   = config.get("reader", "font_size",   20)
+        font_family = config.get("reader", "font_family", "serif")
+        self._raw_paragraphs = self._collect_paragraphs()
+        self._pages = _paginate_paragraphs(self._raw_paragraphs,
+                                           font_size=font_size, font_family=font_family)
         self._loaded = True
         log.info("EPUB loaded: %s — %d display pages", self._meta.title, len(self._pages))
+
+        if book_id > 0:
+            from storage import struct_cache
+            struct_cache.put(book_id, font_size, font_family,
+                             {"title": self._meta.title, "author": self._meta.author,
+                              "format": self._meta.format},
+                             self._pages)
         return self._meta
 
     def page_count(self) -> int:
@@ -139,8 +168,8 @@ class EPUBReader(BookReader):
         walk(self._book.toc)
         return toc
 
-    def _build_pages(self) -> list[list[str]]:
-        """Extract all text from spine items and split into display pages."""
+    def _collect_paragraphs(self) -> list[str]:
+        """Extract all text from spine items into a flat paragraph list (no pagination)."""
         all_paragraphs: list[str] = []
 
         for item in self._book.get_items_of_type(ebooklib.ITEM_DOCUMENT):
@@ -163,7 +192,7 @@ class EPUBReader(BookReader):
                     else:
                         all_paragraphs.append(text)
 
-        return _paginate_paragraphs(all_paragraphs)
+        return all_paragraphs
 
 
 def _load_metrics_font(font_size: int, family: str = "serif") -> "ImageFont.FreeTypeFont | None":
@@ -254,14 +283,22 @@ def _count_wrapped_lines(text: str, font, max_width: int, word_cache: dict) -> i
     return max(1, lines)
 
 
-def _paginate_paragraphs(paragraphs: list[str]) -> list[list[str]]:
+def _paginate_paragraphs(
+    paragraphs: list[str],
+    *,
+    font_size: "int | None" = None,
+    font_family: "str | None" = None,
+) -> list[list[str]]:
     """Split a flat list of paragraphs into display-page-sized chunks.
 
     Uses pixel-accurate word-wrap (same algorithm as renderer._wrap_text) so
     that the page boundaries here match what the renderer actually draws.
+
+    font_size and font_family default to the current config values if not given,
+    so existing call sites work unchanged and pre-pagination can pass explicit values.
     """
-    font_size = config.get("reader", "font_size", 20)
-    font_family = config.get("reader", "font_family", "serif")
+    font_size   = font_size   if font_size   is not None else config.get("reader", "font_size",   20)
+    font_family = font_family if font_family is not None else config.get("reader", "font_family", "serif")
     line_spacing = config.get("reader", "line_spacing", 1.4)
     margin_top = config.get("reader", "margin_top", 25)
     margin_bottom = config.get("reader", "margin_bottom", 40)
