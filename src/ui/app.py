@@ -143,18 +143,18 @@ class App:
         if self._state == State.LIBRARY:
             if self._lib_cursor > 0:
                 self._lib_cursor -= 1
-                self._refresh_display()
+                self._refresh_display(refresh_mode="partial")
 
         elif self._state == State.READER:
             if self._page_index > 0:
                 self._page_index -= 1
                 library_db.save_reading_state(self._current_book_id, self._page_index, self._font_size, self._font_family)
-                self._refresh_display()
+                self._refresh_display(refresh_mode="fast")
 
         elif self._state == State.SETTINGS:
             if self._settings_cursor > 0:
                 self._settings_cursor -= 1
-                self._refresh_display()
+                self._refresh_display(refresh_mode="partial")
 
         elif self._state == State.FONT_PREVIEW:
             sizes = renderer.FONT_SIZES
@@ -164,7 +164,7 @@ class App:
                 idx = 2
             if idx > 0:
                 self._preview_font_size = sizes[idx - 1]
-                self._refresh_display()
+                self._refresh_display(refresh_mode="fast")
 
     def _handle_next(self) -> None:
         """NEXT action: resume last book (HOME), advance list/page, or increase font size preview."""
@@ -177,17 +177,17 @@ class App:
         if self._state == State.LIBRARY:
             if self._lib_cursor < len(self._books) - 1:
                 self._lib_cursor += 1
-                self._refresh_display()
+                self._refresh_display(refresh_mode="partial")
 
         elif self._state == State.READER:
             if self._page_index < self._total_pages - 1:
                 self._page_index += 1
                 library_db.save_reading_state(self._current_book_id, self._page_index, self._font_size, self._font_family)
-                self._refresh_display()
+                self._refresh_display(refresh_mode="fast")
 
         elif self._state == State.SETTINGS:
             self._settings_cursor += 1
-            self._refresh_display()
+            self._refresh_display(refresh_mode="partial")
 
         elif self._state == State.FONT_PREVIEW:
             sizes = renderer.FONT_SIZES
@@ -197,7 +197,7 @@ class App:
                 idx = 2
             if idx < len(sizes) - 1:
                 self._preview_font_size = sizes[idx + 1]
-                self._refresh_display()
+                self._refresh_display(refresh_mode="fast")
 
     def _handle_select(self) -> None:
         """SELECT action: open library (HOME), open book, cycle font size, or invoke settings item."""
@@ -487,7 +487,7 @@ class App:
 
     # ------------------------------------------------------------------ display
 
-    def _refresh_display(self) -> None:
+    def _refresh_display(self, *, refresh_mode: str | None = None) -> None:
         """Render current state and queue it for display.
 
         Rendering (PIL) happens here under the lock — it's fast (milliseconds).
@@ -495,13 +495,19 @@ class App:
         released immediately and button presses are never blocked.
         After queuing the current page, page N+1 is pre-rendered in the
         background so the next NEXT press is an instant cache hit.
+
+        refresh_mode overrides config.DISPLAY_REFRESH_MODE for this update:
+          "partial" — only changed pixels driven (cursor moves, small UI changes)
+          "fast"    — full frame with short LUT waveforms (~1.5 s, for page turns)
+          None      — use config default (full refresh)
         """
         try:
             t0 = time.monotonic()
             img = self._render_current_state()
             if img:
-                log.debug("Frame ready in %.1fms — queuing for display", (time.monotonic() - t0) * 1000)
-                inky_driver.async_show(img)
+                log.debug("Frame ready in %.1fms — queuing for display (mode=%s)",
+                          (time.monotonic() - t0) * 1000, refresh_mode or "config")
+                inky_driver.async_show(img, mode=refresh_mode)
                 self._start_prerender()
         except Exception as e:
             log.error("Display refresh error: %s", e)
@@ -622,7 +628,7 @@ class App:
                         title = self._meta.title if self._meta else ""
                         is_image = self._reader.is_image_based
                     except Exception as e:
-                        log.debug("Pre-render get_page %d failed: %s", candidate, e)
+                        log.debug("Pre-render page %d/%d get_page failed: %s", candidate + 1, total_pages, e)
                         return
 
                 # PIL rendering is pure-Python — safe outside the lock
@@ -638,9 +644,9 @@ class App:
                             font_family=font_family,
                         )
                     page_cache.put(book_id, candidate, font_size, font_family, img)
-                    log.debug("Pre-rendered page %d (book_id=%d)", candidate, book_id)
+                    log.debug("Pre-rendered page %d/%d (book_id=%d)", candidate + 1, total_pages, book_id)
                 except Exception as e:
-                    log.debug("Pre-render render %d failed: %s", candidate, e)
+                    log.debug("Pre-render page %d/%d render failed: %s", candidate + 1, total_pages, e)
 
         threading.Thread(target=_worker, daemon=True, name="prerender").start()
 

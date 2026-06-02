@@ -151,6 +151,7 @@ DISPLAY_DC_PIN      = get("display", "dc_pin", 22)
 DISPLAY_RESET_PIN   = get("display", "reset_pin", 27)
 DISPLAY_BUSY_PIN    = get("display", "busy_pin", 17)
 DISPLAY_REFRESH_MODE = get("display", "refresh_mode", "full")
+DISPLAY_AUTO_FULL    = get("display", "auto_full", 5)   # 0 = disabled
 
 BOOKS_DIR = Path(os.path.expanduser(get("storage", "books_dir", "~/Books")))
 CACHE_DIR = Path(os.path.expanduser(get("storage", "cache_dir", "~/.pibook/cache")))

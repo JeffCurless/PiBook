@@ -9,32 +9,6 @@ Format: **[ID] Title** — description, affected file(s), resolution.
 
 ---
 
-### [019] Fast/partial refresh LUT tables need hardware validation
-
-**Severity:** Medium — fast mode produces inverted/corrupted display from the second refresh onward
-**Affects:** `src/display/inky_driver.py` (`_LUT_FAST`, `_UC8179._load_fast_lut()`)
-**Status:** Open — LUT waveforms not yet validated; `refresh_mode` reverted to `full`
-
-**Description:**
-Fast refresh mode (`refresh_mode: fast` in `config/settings.yaml`) overrides the UC8179's OTP full-refresh waveforms with 2-phase register LUT tables sourced from the GxEPD2 Arduino library for the GDEW075T7 panel (the Adafruit 6396 OEM panel). These LUTs use T1=30, T2=5, T3=30, T4=5 phase timing with waveform codes 0x5A and 0x84 for black↔white transitions. Expected refresh time: ~1.5s vs ~3s for full mode.
-
-**Observed failure (hardware test):**
-- First refresh displays correctly (white background, black text)
-- Second and all subsequent refreshes show: inverted colors (black background, white text) with white ghosting "strings" where previous-page text was — consistent on every page turn
-- Root cause: the fast LUT waveforms do not reliably drive pixels from an arbitrary mixed state. The first refresh works because `power_up()` leaves the panel in a known all-white state; the second refresh starts from actual page content and the short waveforms cannot recover correctly
-- `refresh_mode` has been reverted to `full` (`config/settings.yaml`) pending LUT correction
-
-**To investigate / fix fast mode:**
-- Confirm the correct waveform byte encoding for LUTKW (0x22) and LUTWK (0x23) registers in the UC8179 datasheet for this panel — current values 0x5A and 0x84 may be swapped or use a different voltage level encoding than assumed
-- Try using `_last_buf` as DTM2 in fast mode (current code uses `~DTM1`); providing accurate previous-frame data may reduce artifacts even if LUT timing is slightly wrong
-- Check VCOM_DC value (0x26 = −2.0 V) — mismatch can cause ghosting at any waveform speed
-- Examine what PANELSETTING value `adafruit_epd`'s `power_up()` writes and confirm 0x3F is the correct override (verify bits 7-6 don't inadvertently change scan direction vs the OTP default)
-- Panel temperature sensitivity: timing constants are rated at 25°C
-
-**Auto-ghosting prevention:** after `_MAX_FAST_REFRESHES = 5` consecutive fast/partial refreshes, mode automatically promotes to full for one cycle.
-
----
-
 ### [018] Font rendering — anti-aliasing threshold needs tuning per font/size
 
 **Severity:** Low — text is legible but certain letter shapes appear heavier than others
@@ -67,6 +41,21 @@ buf        = bytes(img_thresh.convert("1", dither=Image.NONE).tobytes())
 ---
 
 ## Closed
+
+---
+
+### [019] Fast/partial refresh LUT tables need hardware validation
+
+**Severity:** Medium
+**Affects:** `src/display/inky_driver.py` (`_LUT_FAST`, `_UC8179._load_fast_lut()`, `display()`)
+**Status:** Fixed — hardware-validated. Fast mode: 3.7 s vs 6.4 s full (42% faster).
+
+**Root causes:**
+1. **Reversal waveform**: Original LUT had T3=30, T4=5 (non-zero). The UC8179 executed phases C and D with opposite voltage to phases A and B, driving pixels to the new state then immediately reversing back to the old state. Visual: new page flashed briefly, then old page restored. Fix: T3=0, T4=0 — only phases A (30 units) and B (5 units) execute.
+2. **Wrong DTM2 for fast mode**: Fast mode used `~buf` (all pixels appear "previously white") as DTM2. The panel state after any non-initial refresh has real black content; the wrong reference caused waveform direction errors from the second refresh onward. Fix: fast and partial both use `_last_buf` (actual previous frame) as DTM2 — same as partial mode already did.
+3. **Per-call mode override added**: `display()`, `async_show()`, `show()` accept an optional `mode` parameter. App layer sends `"fast"` for page turns, `"partial"` for list cursor moves; state transitions use the config default (`full`).
+
+**Waveform timing** (T in ~10 ms waveform clock units): T1=30 (drive), T2=5 (settle), T3=0, T4=0, repeat=1. Total panel update time ~350 ms; full refresh cycle including `power_up()` overhead: 3.7 s.
 
 ---
 
