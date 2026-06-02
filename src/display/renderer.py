@@ -5,6 +5,7 @@ Converts book content (text strings or images) into 480×800 PIL Images
 physical UC8179 panel before writing to hardware.
 """
 
+import functools
 import json
 import logging
 from PIL import Image, ImageDraw, ImageFont
@@ -51,6 +52,7 @@ _ALERT_STYLES: dict[str, tuple[tuple[int, int, int], str]] = {
 }
 
 
+@functools.lru_cache(maxsize=32)
 def _load_font(size: int, family: str = "serif", bold: bool = False) -> ImageFont.FreeTypeFont:
     """Load a TrueType font at size pt for the given family/weight; falls back to PIL default on failure."""
     try:

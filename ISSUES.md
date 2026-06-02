@@ -9,6 +9,141 @@ Format: **[ID] Title** — description, affected file(s), resolution.
 
 ---
 
+### [021] Page cache hits still decode PNG from disk — no in-memory PIL Image layer
+
+**Severity:** High — full SD-card read + PNG decompression on every page navigation
+**Affects:** `src/storage/page_cache.py` (`get()`)
+**Status:** Open
+
+**Description:**
+`page_cache.get()` calls `Image.open(path)` on every cache hit. The disk cache prevents re-rendering, but every page turn still pays a full SD-card read and PNG decompression (~1.1 MB raw pixels per 480×800 RGB image). There is no in-memory dict, LRU cache, or weakref holding previously decoded PIL Images. Back-and-forth navigation between two adjacent pages decodes the same PNG twice per round trip.
+
+**Resolution:**
+Add a module-level `OrderedDict` (or `functools.lru_cache`) holding the last 2–4 decoded PIL Images keyed by `(book_id, page_index, font_size, font_family)`. Check this memory layer before going to disk. Evict on `clear_all()` and `invalidate_book()`.
+
+---
+
+### [022] Struct cache has no in-memory layer — JSON parsed from disk on every book open
+
+**Severity:** High — hundreds of KB of JSON re-parsed on every book open and font-size change
+**Affects:** `src/storage/struct_cache.py` (`get()`)
+**Status:** Open
+
+**Description:**
+`struct_cache.get()` calls `json.load()` from disk on every invocation. A 300-page EPUB's paginated struct can be 500 KB–2 MB of JSON text. `_repaginate_current_book()` (triggered on every font-size change from SELECT in reader, and from font preview apply) closes and reopens the reader, calling `struct_cache.get()` fresh each time. A user stepping through all 6 font sizes hits 6 full JSON parses in sequence with no in-memory shortcut.
+
+**Resolution:**
+Add a module-level `dict` (or single-slot `(key, value)` pair) holding the most recently loaded struct. Clear on `invalidate()`. This makes repeated opens and font-cycling essentially free after the first parse.
+
+---
+
+### [023] Splash and sleep images re-decoded and LANCZOS-resized on every render
+
+**Severity:** High — 200–600 ms of wasted image processing per HOME or SLEEP screen visit
+**Affects:** `src/display/renderer.py` (`render_home_screen()` line 476, `render_sleep_screen()` line 435)
+**Status:** Open
+
+**Description:**
+Both functions call `Image.open()`, `.convert("RGB")`, and `.resize(..., Image.LANCZOS)` unconditionally on every invocation. Every BACK press returning to HOME, every sleep transition, and app startup re-decodes and rescales the same static JPEG from disk. There is no module-level variable caching the scaled result.
+
+**Resolution:**
+Store the scaled result in a module-level variable (e.g. `_splash_cache: Image.Image | None = None`) the first time it is computed. On subsequent calls, paste the cached image directly onto a fresh canvas. Invalidate if the configured image path changes (restart required anyway).
+
+---
+
+### [024] save_reading_state() called on every page turn — SQLite connect per page flip
+
+**Severity:** Medium — connection setup overhead (1–5 ms) on every PREV/NEXT press
+**Affects:** `src/ui/app.py` (lines 151, 185), `src/storage/library_db.py` (`_conn()`, `save_reading_state()`)
+**Status:** Open
+
+**Description:**
+`_handle_prev()` and `_handle_next()` both call `library_db.save_reading_state()` synchronously before `_refresh_display()` on every page turn. `_conn()` calls `sqlite3.connect()` + sets `row_factory` + issues `PRAGMA foreign_keys = ON` on every call with no connection pooling. Reading position only needs to survive an app restart; it does not need to be durable after every single page flip.
+
+**Resolution:**
+Remove `save_reading_state()` calls from the page-turn handlers. Call it in `_close_book()` (already present at line 366), `_shutdown()` (already present at line 398), and `_repaginate_current_book()` (already present at line 471). Position is preserved at all meaningful durability points without SD-card writes on every button press.
+
+---
+
+### [025] _collect_paragraphs() double-counts nested elements — p inside div found twice
+
+**Severity:** Medium — doubles paginator font measurements and inflates page counts for most EPUBs
+**Affects:** `src/formats/epub_reader.py` (`_collect_paragraphs()` line 182)
+**Status:** Open
+
+**Description:**
+`soup.find_all(["p", "h1", "h2", "h3", "h4", "li", "div"])` returns both a `<div>` and each `<p>` nested inside it. `elem.get_text()` on the `<div>` returns the full inner text including its `<p>` children. There is no check to skip elements whose parent is already in the result set. A chapter with 200 paragraphs inside a wrapper `<div>` produces ~400 entries in `all_paragraphs`, doubling all `_count_wrapped_lines()` calls and paginator work, and producing approximately twice the correct page count.
+
+**Resolution:**
+Remove `"div"` from the `find_all` list and use it only as a fallback for elements that are not already covered by the other tags. Alternatively, filter out elements whose nearest block-level ancestor is already in the result set.
+
+---
+
+### [026] buf_neg XOR computed unconditionally even when unused in fast/partial mode
+
+**Severity:** Low — 10–30 ms Python loop wasted on every fast/partial display update
+**Affects:** `src/display/inky_driver.py` (`_UC8179.display()` line 170)
+**Status:** Open
+
+**Description:**
+`buf_neg = bytes(b ^ 0xFF for b in buf)` runs unconditionally before the branch that selects `dtm2`. In fast/partial mode after the first frame, `self._last_buf is not None` so `dtm2 = self._last_buf` — `buf_neg` is computed but never used. The Python generator loop iterates over all 48,000 bytes of the packed 1-bit buffer on every display call, wasting ~10–30 ms per fast page turn.
+
+**Resolution:**
+Move the `buf_neg` computation inside the `else` branch (full-refresh / first-frame path) where it is actually needed:
+```python
+if mode in ("fast", "partial") and self._last_buf is not None:
+    dtm1, dtm2 = buf, self._last_buf
+else:
+    buf_neg = bytes(b ^ 0xFF for b in buf)
+    dtm1, dtm2 = buf, buf_neg
+```
+
+---
+
+### [027] Prerender only covers page N+1 — backward navigation always hits cold cache
+
+**Severity:** Medium — full synchronous PIL render while lock held on every PREV press
+**Affects:** `src/ui/app.py` (`_start_prerender()` line 616)
+**Status:** Open
+
+**Description:**
+`for candidate in (page_index + 1,):` — a single-element tuple — means `_start_prerender()` never populates page N−1. Every PREV press calls `_render_current_state()` which checks `page_cache.get()` for N−1, always misses, and runs the full `render_text_page()` or `render_image_page()` (30–200 ms) synchronously on the main thread while `self._lock` is held, blocking all GPIO button callbacks for that duration.
+
+**Resolution:**
+Change line 616 to `for candidate in (page_index + 1, page_index - 1):`. The worker loop already handles out-of-range indices and already-cached pages with `continue`, so no other changes are needed.
+
+---
+
+### [028] render_image_page() promotes grayscale to RGB before LANCZOS resize — 3× extra work
+
+**Severity:** Low — unnecessary memory and CPU overhead for image-based books (CBZ, PDF)
+**Affects:** `src/display/renderer.py` (`render_image_page()` line 369)
+**Status:** Open
+
+**Description:**
+`page_image.convert("L").convert("RGB").resize((new_w, new_h), Image.LANCZOS)` converts the source image to grayscale (1 byte/pixel), then immediately promotes back to RGB (3 bytes/pixel) before the expensive LANCZOS resize. This triples the memory footprint of the resize input and the number of pixels the resize kernel must process. For a 1500×2100 manga page source, the resize takes ~150 ms in "L" mode vs ~450 ms in "RGB" mode on a Pi Zero 2W.
+
+**Resolution:**
+```python
+scaled = page_image.convert("L").resize((new_w, new_h), Image.LANCZOS).convert("RGB")
+```
+
+---
+
+### [029] _goto_library() reloads all books from DB on every navigation including back-from-reader
+
+**Severity:** Low — unnecessary SELECT * + row deserialization on every library open
+**Affects:** `src/ui/app.py` (`_goto_library()` line 253), `src/storage/library_db.py` (`list_books()`)
+**Status:** Open
+
+**Description:**
+`_goto_library()` calls `library_db.list_books()` unconditionally every time, including every `_close_book()` call (BACK from reader). `list_books()` opens a new DB connection and runs `SELECT * FROM books ORDER BY title COLLATE NOCASE` + `fetchall()`, materializing every book row into objects. Library contents only change on `scan_books()`, `delete_book()`, or `on_library_changed()`.
+
+**Resolution:**
+Add a `_books_dirty` flag to `App` (default `True`). Set it in `on_library_changed()` and after `rescan()`. In `_goto_library()`, only call `list_books()` when `_books_dirty` is `True`, then clear the flag. Subsequent library visits reuse `self._books`.
+
+---
+
 ### [018] Font rendering — anti-aliasing threshold needs tuning per font/size
 
 **Severity:** Low — text is legible but certain letter shapes appear heavier than others
@@ -41,6 +176,20 @@ buf        = bytes(img_thresh.convert("1", dither=Image.NONE).tobytes())
 ---
 
 ## Closed
+
+---
+
+### [020] Font objects loaded from disk on every render — no cache
+
+**Severity:** High — 30–150 ms of unnecessary FreeType file I/O per button press
+**Affects:** `src/display/renderer.py` (`_load_font()`, all `render_*` call sites)
+**Status:** Fixed
+
+**Description:**
+`_load_font()` calls `ImageFont.truetype(path, size)` unconditionally on every invocation with no module-level cache. Every button press loads 2–5 font objects from disk: `render_text_page()` loads 2 (body + status), `render_list_screen()` loads 3 (header, item, sub), `render_font_preview()` loads 4. On a Pi Zero 2W, each `truetype()` call takes 10–30 ms (file I/O + FreeType rasterizer setup). The only font caching that exists is `_hfont_cache`, a local dict inside `render_text_page()` that covers heading variants for a single call only.
+
+**Resolution:**
+Added `@functools.lru_cache(maxsize=32)` to `_load_font()`. All but the first call for each `(size, family, bold)` combination are now a dict lookup. `maxsize=32` comfortably covers all combinations in use (6 font sizes × 3 families × 2 weights = 36 theoretical max, but in practice fewer than 15 distinct combinations are ever requested).
 
 ---
 
