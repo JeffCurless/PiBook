@@ -35,19 +35,24 @@ _show_queue: queue.Queue = queue.Queue(maxsize=1)
 # UC8179 hardware driver — hybrid adafruit_epd + direct image write
 # ---------------------------------------------------------------------------
 
-_MAX_FAST_REFRESHES = 5  # force a full refresh after this many consecutive fast/partial
+_MAX_FAST_REFRESHES = 5  # fallback used only if config.DISPLAY_AUTO_FULL is unavailable
 
 # Fast-mode LUT tables for GDEW075T7 (Adafruit 6396 OEM panel).
-# 2-phase waveforms sourced from GxEPD2 GxEPD2_750_T7 partial LUTs (T1=30,T2=5,T3=30,T4=5).
-# Each table is 42 bytes: 6 bytes of waveform data + 36 zero-padding bytes.
+# Each 42-byte table: [waveform_byte, T1, T2, T3, T4, repeat, zero×36]
+# Waveform byte bits 7-6 / 5-4 / 3-2 / 1-0 = Phase A / B / C / D voltage level:
+#   00=0V  01=VSL(negative/erase→white)  10=VSH(positive/write→black)
+# T1..T4 are the duration of Phase A..D in waveform clock units (~10 ms each).
+# T3=T4=0 means phases C and D are skipped entirely.
+# Previously T3=30, T4=5 were non-zero, causing phases C and D to reverse the
+# transitions made by A and B — new page appeared then immediately reverted.
 # UC8179 register commands 0x20–0x25 (LUTC, LUTWW, LUTKW, LUTWK, LUTKK, LUTBD).
 _LUT_FAST: dict[int, bytes] = {
-    0x20: bytes([0x00, 30, 5, 30, 5, 1] + [0x00] * 36),
-    0x21: bytes([0x00, 30, 5, 30, 5, 1] + [0x00] * 36),
-    0x22: bytes([0x5A, 30, 5, 30, 5, 1] + [0x00] * 36),
-    0x23: bytes([0x84, 30, 5, 30, 5, 1] + [0x00] * 36),
-    0x24: bytes([0x00, 30, 5, 30, 5, 1] + [0x00] * 36),
-    0x25: bytes([0x00, 30, 5, 30, 5, 1] + [0x00] * 36),
+    0x20: bytes([0x00, 30, 5, 0, 0, 1] + [0x00] * 36),  # LUTC  (VCOM)
+    0x21: bytes([0x00, 30, 5, 0, 0, 1] + [0x00] * 36),  # LUTWW (white→white, no drive)
+    0x22: bytes([0x5A, 30, 5, 0, 0, 1] + [0x00] * 36),  # LUTKW (black→white, VSL phases A+B)
+    0x23: bytes([0x84, 30, 5, 0, 0, 1] + [0x00] * 36),  # LUTWK (white→black, VSH phase A)
+    0x24: bytes([0x00, 30, 5, 0, 0, 1] + [0x00] * 36),  # LUTKK (black→black, no drive)
+    0x25: bytes([0x00, 30, 5, 0, 0, 1] + [0x00] * 36),  # LUTBD
 }
 
 
@@ -119,21 +124,25 @@ class _UC8179:
         for cmd, lut in _LUT_FAST.items():
             self._epd.command(cmd, bytearray(lut))
 
-    def display(self, image: Image.Image) -> None:
+    def display(self, image: Image.Image, *, mode: str | None = None) -> None:
         """Send an 800×480 landscape PIL Image to the panel and refresh.
 
         Image must already be 800×480 (landscape, post-rotation).
         Converts to 1-bit via grayscale threshold at 180 (see comment below).
         PIL "1" tobytes() MSB-first packing matches UC8179 DTM1 directly.
+
+        mode overrides config.DISPLAY_REFRESH_MODE for this single call.
         """
         import time
 
-        mode = config.DISPLAY_REFRESH_MODE
-        # Auto-promote to full after MAX_FAST consecutive fast/partial refreshes
-        # to prevent cumulative ghosting from short waveforms.
+        mode = mode if mode is not None else config.DISPLAY_REFRESH_MODE
+        # Auto-promote to full after N consecutive fast/partial refreshes to prevent
+        # cumulative ghosting.  Threshold comes from config display.auto_full (0 = disabled).
         if mode in ("fast", "partial"):
+            auto_full = getattr(config, "DISPLAY_AUTO_FULL", _MAX_FAST_REFRESHES)
             self._fast_count += 1
-            if self._fast_count >= _MAX_FAST_REFRESHES:
+            if auto_full > 0 and self._fast_count >= auto_full:
+                log.debug("Auto-promoting to full refresh after %d consecutive fast/partial updates.", auto_full)
                 mode = "full"
                 self._fast_count = 0
         else:
@@ -150,15 +159,21 @@ class _UC8179:
         img_thresh = img_gray.point(lambda x: 255 if x >= 180 else 0)
         buf        = bytes(img_thresh.convert("1", dither=Image.NONE).tobytes())
 
-        # DTM2 content depends on mode:
-        #   full:    ~DTM1 — every pixel appears changed, all pixels driven (no ghosting)
-        #   fast:    ~DTM1 — all pixels driven with shorter fast waveform (~1.5s)
-        #   partial: previous frame — only changed pixels driven (fastest for small diffs)
-        # First fast/partial call (no _last_buf yet) falls back to ~DTM1.
-        if mode == "partial" and self._last_buf is not None:
-            buf_inv = self._last_buf
+        # DTM1 (0x10) = new target frame.  DTM2 (0x13) = reference/previous frame.
+        # The UC8179 register LUT compares DTM1 vs DTM2 per pixel; LUTKW fires where
+        # old=black/new=white and LUTWK fires where old=white/new=black.  Both DTM
+        # buffers use PIL bit convention (1=white, 0=black).
+        #
+        # Full/OTP mode: DTM2 = ~DTM1 so every pixel appears changed → OTP LUT drives all.
+        # Fast/partial mode: DTM2 = _last_buf (actual previous frame) → only changed pixels driven.
+        # First fast/partial call (no _last_buf yet) falls back to full-mode layout.
+        buf_neg = bytes(b ^ 0xFF for b in buf)
+        if mode in ("fast", "partial") and self._last_buf is not None:
+            dtm1 = buf
+            dtm2 = self._last_buf
         else:
-            buf_inv = bytes(b ^ 0xFF for b in buf)
+            dtm1 = buf
+            dtm2 = buf_neg
 
         self._last_buf = buf
 
@@ -169,25 +184,25 @@ class _UC8179:
         if mode in ("fast", "partial"):
             self._load_fast_lut()
 
-        # 3+4. DTM1 — new image data
+        # 3+4. DTM1 — new target frame
         self._epd.write_ram(0)
         while not self._epd.spi_device.try_lock():
             time.sleep(0.01)
         self._epd._dc.value = True
-        mv = memoryview(buf)
-        for i in range(0, len(buf), 4096):
+        mv = memoryview(dtm1)
+        for i in range(0, len(dtm1), 4096):
             self._epd.spi_device.write(mv[i:i + 4096])
         self._epd._cs.value = True
         self._epd.spi_device.unlock()
 
-        # 5+6. DTM2 — inverse or previous-frame bytes
+        # 5+6. DTM2 — previous frame (or ~DTM1 to mark all pixels changed for full/OTP mode)
         self._epd.write_ram(1)
         while not self._epd.spi_device.try_lock():
             time.sleep(0.01)
         self._epd._dc.value = True
-        mv_inv = memoryview(buf_inv)
-        for i in range(0, len(buf_inv), 4096):
-            self._epd.spi_device.write(mv_inv[i:i + 4096])
+        mv2 = memoryview(dtm2)
+        for i in range(0, len(dtm2), 4096):
+            self._epd.spi_device.write(mv2[i:i + 4096])
         self._epd._cs.value = True
         self._epd.spi_device.unlock()
 
@@ -206,18 +221,18 @@ class _UC8179:
 # ---------------------------------------------------------------------------
 
 def _show_worker() -> None:
-    """Background display thread target. Dequeues images from _show_queue and calls
+    """Background display thread target. Dequeues (image, mode) pairs from _show_queue and calls
     _display.display() (blocking, ~3 s full refresh). In mock mode, saves as PNG instead."""
     import time
     while True:
-        img = _show_queue.get()
+        img, mode = _show_queue.get()
         if _MOCK:
             img.save("/tmp/pibook_screen.png")
             log.info("Mock display: saved to /tmp/pibook_screen.png")
             continue
-        log.debug("Display worker starting hardware update (%dx%d).", img.width, img.height)
+        log.debug("Display worker starting hardware update (%dx%d, mode=%s).", img.width, img.height, mode or "config")
         t0 = time.monotonic()
-        _display.display(img)
+        _display.display(img, mode=mode)
         log.debug("Display worker finished in %.1fs.", time.monotonic() - t0)
 
 
@@ -267,19 +282,22 @@ def _prepare_image(image: Image.Image) -> Image.Image:
     return image
 
 
-def show(image: Image.Image, *, mock_path: str = "/tmp/pibook_screen.png") -> None:
-    """Push a PIL Image to the display (blocking)."""
+def show(image: Image.Image, *, mode: str | None = None, mock_path: str = "/tmp/pibook_screen.png") -> None:
+    """Push a PIL Image to the display (blocking). mode overrides config.DISPLAY_REFRESH_MODE."""
     if _MOCK:
         image.save(mock_path)
         log.info("Mock display: saved to %s", mock_path)
         return
     image = _prepare_image(image)
-    _display.display(image)
+    _display.display(image, mode=mode)
     log.debug("Display updated.")
 
 
-def async_show(image: Image.Image) -> None:
-    """Prepare and queue an image, dropping any unshown pending frame."""
+def async_show(image: Image.Image, *, mode: str | None = None) -> None:
+    """Prepare and queue an image, dropping any unshown pending frame.
+
+    mode overrides config.DISPLAY_REFRESH_MODE for this update.
+    """
     import time
     if not _MOCK:
         t0 = time.monotonic()
@@ -290,7 +308,7 @@ def async_show(image: Image.Image) -> None:
         _show_queue.get_nowait()
     except queue.Empty:
         pass
-    _show_queue.put(image)
+    _show_queue.put((image, mode))
 
 
 def clear(color=(255, 255, 255)) -> None:
