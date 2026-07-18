@@ -456,6 +456,7 @@ def render_home_screen(
     recent_title: str = "",
     web_ip: str = "",
     usb_mode: bool = False,
+    version: str = "",
 ) -> Image.Image:
     """Render the home/splash screen.
 
@@ -518,6 +519,12 @@ def render_home_screen(
         usb_text = "USB: active"
         tw = hint_font.getlength(usb_text)
         draw.text((W - tw - 12, sep_y + 30), usb_text, font=hint_font, fill=BLACK)
+
+    if version:
+        ver_font = _load_font(12, "sans")
+        ver_text = f"v{version}"
+        tw = ver_font.getlength(ver_text)
+        draw.text((W - tw - 12, H - 16), ver_text, font=ver_font, fill=DARK_GRAY)
 
     return canvas
 

@@ -521,6 +521,7 @@ class App:
                 recent_title=title,
                 web_ip=self._web_ip,
                 usb_mode=self._usb_mode,
+                version=config.VERSION,
             )
 
         elif self._state == State.LIBRARY:
