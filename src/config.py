@@ -4,6 +4,8 @@ import os
 import yaml
 from pathlib import Path
 
+VERSION = "0.1.0"
+
 PROJECT_ROOT = Path(__file__).parent.parent
 CONFIG_FILE = PROJECT_ROOT / "config" / "settings.yaml"
 ASSETS_DIR = PROJECT_ROOT / "assets"

@@ -5,6 +5,7 @@ Converts book content (text strings or images) into 480×800 PIL Images
 physical UC8179 panel before writing to hardware.
 """
 
+import functools
 import json
 import logging
 from PIL import Image, ImageDraw, ImageFont
@@ -51,6 +52,7 @@ _ALERT_STYLES: dict[str, tuple[tuple[int, int, int], str]] = {
 }
 
 
+@functools.lru_cache(maxsize=32)
 def _load_font(size: int, family: str = "serif", bold: bool = False) -> ImageFont.FreeTypeFont:
     """Load a TrueType font at size pt for the given family/weight; falls back to PIL default on failure."""
     try:
@@ -454,6 +456,7 @@ def render_home_screen(
     recent_title: str = "",
     web_ip: str = "",
     usb_mode: bool = False,
+    version: str = "",
 ) -> Image.Image:
     """Render the home/splash screen.
 
@@ -516,6 +519,12 @@ def render_home_screen(
         usb_text = "USB: active"
         tw = hint_font.getlength(usb_text)
         draw.text((W - tw - 12, sep_y + 30), usb_text, font=hint_font, fill=BLACK)
+
+    if version:
+        ver_font = _load_font(12, "sans")
+        ver_text = f"v{version}"
+        tw = ver_font.getlength(ver_text)
+        draw.text((W - tw - 12, H - 16), ver_text, font=ver_font, fill=DARK_GRAY)
 
     return canvas
 
