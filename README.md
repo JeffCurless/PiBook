@@ -101,17 +101,37 @@ All pin assignments are overridable via `config/settings.yaml`.
 
 ### 2.4 Power System
 
-The **Pimoroni LiPo SHIM** sits between the Pi and the HAT stack (or solders directly to the GPIO header). It uses a TPS61232 boost converter running at ~96% efficiency to step a 3.7V LiPo cell up to the 5V the Pi requires.
+The **Adafruit PowerBoost 1000C** (product 2465) is the battery power solution: a TPS61090 boost
+converter (5.2V, 1A+) paired with an MCP73871 load-sharing charger, wired to the Pi's 5V/GND
+header pins with the battery on the board's own JST-PH connector. Charging is via the
+PowerBoost's own micro-USB jack — independent of the Pi's `USB`/`PWR IN` ports — and works
+simultaneously with normal operation: the board charges the battery and powers the Pi at the
+same time with no output interruption.
 
-**Important limitation:** The LiPo SHIM does not include a charging circuit. The battery must be charged with an external TP4056-based module or removed and charged separately.
+**Behavioral note:** the PowerBoost 1000C has no auto-detect-halt cutoff. After a full shutdown
+(`sudo shutdown -h now`), the Pi's halt-state idle draw continues until the board is physically
+disabled (its `EN` pin pulled low) or the battery is disconnected. Wiring `EN` to a spare GPIO
+for a software-triggered full cutoff on shutdown is a possible future enhancement, not currently
+implemented.
 
-For a more complete power solution, the **PiJuice HAT** from Pi Supply is a direct alternative that adds:
-- On-board charging via USB
-- Battery level monitoring via I2C Python API
-- Configurable wake-on-alarm (scheduled power-on)
-- Hardware watchdog and auto-shutdown on low battery
+An `LBO` (low-battery output) pin is available for a simple low-battery indicator — it pulls low
+below ~3.2V and can be read directly from a spare GPIO, without needing an I2C battery-monitoring
+stack. See `docs/hardware_wiring.md` for the full pin-to-header wiring table.
+
+**Recommended battery: 2500mAh single-cell 3.7V LiPo** (JST-PH connector, matches the PowerBoost
+1000C's `BAT` input directly), sized for 4–8 hours of reading time. PiBook's reading duty cycle
+draws an estimated 150–250mA at 5V (WiFi idle-associated, periodic eInk refresh bursts, CPU idle
+between page turns — no deep sleep since the CPU stays active per §9). At an estimated 90% boost
+efficiency, 2500mAh yields roughly 6.7–11.1 hours across that draw range, comfortably covering the
+target with margin; see `docs/hardware_wiring.md` for the full runtime-vs-capacity table.
 
 The software is structured so that battery monitoring can be added to `src/ui/app.py` without changing any other module.
+
+**Alternatives considered and not used:**
+- Pimoroni LiPo SHIM for Pico (PIM557) — built for the RP2040 Pico's VSYS/VBUS architecture; incompatible with the Zero 2 W.
+- Pimoroni LiPo SHIM (PIM185, "Zero LiPo") — boosts to 5V but has no charging circuit.
+- Adafruit PowerBoost 500 (1944) — same boost chip as the 1000C but rated for only 500mA continuous with no load-sharing; not enough headroom for this project's WiFi/CPU peak draw (measured up to ~1.4A).
+- PiJuice HAT — full-featured UPS with I2C monitoring and RTC wake, but more board, cost, and integration than needed here.
 
 **Power button behavior:**
 
@@ -812,7 +832,7 @@ PiBook has two levels of power management:
 **Full shutdown** (POWER long press ≥ 3 seconds):
 - Reading position is saved
 - Open file handles are closed
-- `sudo shutdown -h now` is called — the Pi halts cleanly, then the LiPo SHIM cuts power
+- `sudo shutdown -h now` is called — the Pi halts cleanly; the PowerBoost 1000C does not auto-cut power on halt, so idle battery draw continues until the board is physically disabled or the battery is disconnected (see §2.4)
 
 **Auto-sleep watchdog** runs in a daemon thread, waking every 10 seconds to check `time.monotonic() - last_activity`. Any button press resets `last_activity`. The watchdog does not fire while already in `State.SLEEP`.
 
@@ -1109,13 +1129,15 @@ That's it — the factory, library scanner, web uploader, and USB importer all u
 
 **Adding battery level display:**
 
-If using PiJuice, install `pijuice-base` and call the Python API:
+Read the PowerBoost 1000C's `LBO` pin (wired to a spare GPIO) with `gpiozero.DigitalInputDevice`:
 ```python
-from pijuice import PiJuice
-pj = PiJuice(1, 0x14)
-level = pj.status.GetChargeLevel()['data']
+from gpiozero import DigitalInputDevice
+low_battery = DigitalInputDevice(21, pull_up=True)  # LBO pulls low below ~3.2V
+is_low = low_battery.is_active
 ```
-Add this reading to the home or settings screen render functions.
+Add this reading to the home or settings screen render functions. This gives a binary
+low-battery flag, not a percentage — a numeric charge-level readout would require a PiJuice-style
+HAT with I2C monitoring instead.
 
 **Changing button layout:**
 
@@ -1140,7 +1162,6 @@ Set `power.sleep_timeout: 0` in `config/settings.yaml`.
 - **MOBI/AZW DRM.** Files purchased from Amazon with DRM enabled cannot be opened. Only DRM-free MOBI/AZW files are supported.
 - **Book loading time.** Opening a book for the first time (or after a font-size change) requires paginating the full text, which takes 5–10 seconds on a Zero 2 W. The display shows the previous screen during this time.
 - **No font bundling.** The repo does not include font files. If system Liberation fonts are not installed, Pillow's bitmap fallback is used (no TrueType quality). Install with `sudo apt install fonts-liberation`.
-- **USB and power share one port.** The OTG USB port cannot simultaneously transfer data and charge the battery. A powered USB hub with OTG passthrough would be needed for simultaneous operation.
 
 **Planned improvements:**
 
@@ -1148,7 +1169,7 @@ Set `power.sleep_timeout: 0` in `config/settings.yaml`.
 - **Table of contents navigation** (jump-to-chapter menu in reader via SELECT long press)
 - **Bookmarks** (mark pages and jump between them)
 - **Search** within a book (text search with page jump)
-- **Battery level indicator** on the home and settings screens (requires PiJuice or similar)
+- **Battery level indicator** on the home and settings screens — a binary low-battery flag is achievable now via the PowerBoost 1000C's `LBO` pin; a numeric percentage readout would still require PiJuice or similar
 - **Multiple font options** (allow choosing between bundled fonts)
 - **OPDS catalog server** (expose the library as a standard OPDS feed for Calibre and other clients)
 - **Fast refresh validation** (correct LUT waveform values for the GDEW075T7 panel to enable ~1.5s page turns)
