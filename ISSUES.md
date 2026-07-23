@@ -9,6 +9,22 @@ Format: **[ID] Title** — description, affected file(s), resolution.
 
 ---
 
+### [030] Auto-full refresh limit removed — unlimited fast refreshes need ghosting validation on hardware
+
+**Severity:** Medium — potential cumulative ghosting / long-term panel DC imbalance
+**Affects:** `src/display/inky_driver.py` (`_UC8179.display()`)
+**Status:** Open — awaiting hardware observation
+
+**Description:**
+The "5 consecutive fast/partial refreshes then force a full refresh" behavior was software-imposed, not a hardware requirement. The UC8179 controller enforces no refresh-count limit; the `_fast_count` counter and `display.auto_full` config were a conservative guard against ghosting buildup, and the value 5 was arbitrary (never measured). All of that code has been removed (`_fast_count`, `_MAX_FAST_REFRESHES`, `config.DISPLAY_AUTO_FULL`, `auto_full` in settings.yaml) — fast refreshes now run indefinitely.
+
+Full refreshes still occur naturally: state transitions (open book, menus, home) use the config default `full` mode, so the panel gets a full clean at every reading-session boundary. Only sustained in-book page turning is now fast-only.
+
+**To validate on hardware:**
+Page through 30–50 pages consecutively with fast refresh and check for ghost text accumulation (faint remnants of prior pages) and stroke-weight drift. The 2-phase fast LUT only drives changed pixels with a short waveform, so residual gray-level drift can accumulate; e-paper vendors generally recommend periodic full refreshes for panel health. If ghosting appears, reinstate the promotion counter with a measured threshold rather than a guessed one.
+
+---
+
 ### [021] Page cache hits still decode PNG from disk — no in-memory PIL Image layer
 
 **Severity:** High — full SD-card read + PNG decompression on every page navigation
