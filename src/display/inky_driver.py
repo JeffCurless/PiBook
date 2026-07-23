@@ -35,8 +35,6 @@ _show_queue: queue.Queue = queue.Queue(maxsize=1)
 # UC8179 hardware driver — hybrid adafruit_epd + direct image write
 # ---------------------------------------------------------------------------
 
-_MAX_FAST_REFRESHES = 5  # fallback used only if config.DISPLAY_AUTO_FULL is unavailable
-
 # Fast-mode LUT tables for GDEW075T7 (Adafruit 6396 OEM panel).
 # Each 42-byte table: [waveform_byte, T1, T2, T3, T4, repeat, zero×36]
 # Waveform byte bits 7-6 / 5-4 / 3-2 / 1-0 = Phase A / B / C / D voltage level:
@@ -78,8 +76,7 @@ class _UC8179:
     def __init__(self, dc_pin: int, rst_pin: int, busy_pin: int):
         """Initialize SPI bus, GPIO pins, and the Adafruit_UC8179 controller instance.
 
-        Also initializes _last_buf (previous-frame bytes used in partial mode) and
-        _fast_count (consecutive fast-refresh counter for auto full-refresh promotion).
+        Also initializes _last_buf (previous-frame bytes used in partial mode).
         """
         import board
         import busio
@@ -98,7 +95,6 @@ class _UC8179:
             rst_pin=rst, busy_pin=busy,
         )
         self._last_buf: bytes | None = None
-        self._fast_count: int = 0
 
     @property
     def width(self) -> int:
@@ -136,17 +132,6 @@ class _UC8179:
         import time
 
         mode = mode if mode is not None else config.DISPLAY_REFRESH_MODE
-        # Auto-promote to full after N consecutive fast/partial refreshes to prevent
-        # cumulative ghosting.  Threshold comes from config display.auto_full (0 = disabled).
-        if mode in ("fast", "partial"):
-            auto_full = getattr(config, "DISPLAY_AUTO_FULL", _MAX_FAST_REFRESHES)
-            self._fast_count += 1
-            if auto_full > 0 and self._fast_count >= auto_full:
-                log.debug("Auto-promoting to full refresh after %d consecutive fast/partial updates.", auto_full)
-                mode = "full"
-                self._fast_count = 0
-        else:
-            self._fast_count = 0
 
         # Convert to 1-bit via grayscale with threshold at 180.
         # PIL renders TrueType fonts with sub-pixel anti-aliasing, producing

@@ -11,8 +11,6 @@ display:
   busy_pin: 17          # GPIO17 (RPi pin 11)             — bonnet fixed
   refresh_mode: full    # "full" (~6.4s) | "fast" (~3.7s) | "partial" (~1s for small changes)
                         # Note: page turns use "fast" and list cursor moves use "partial" automatically, regardless of this setting.
-  auto_full: 5          # Force a full refresh after this many consecutive fast/partial refreshes to prevent ghosting buildup.
-                        # Set to 0 to disable auto-full entirely.
 
 reader:
   font_size: 18        # Default font size in points
