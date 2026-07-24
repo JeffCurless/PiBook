@@ -1,17 +1,28 @@
-"""Disk-backed page cache for rendered PIL Images.
+"""Two-layer page cache for rendered pages.
 
-Avoids re-rendering pages when navigating backwards or returning to a book.
-Keys: (book_id, page_index, font_size) → PNG file on disk.
+Disk layer: (book_id, page_index, font_size, font_family) → PNG file.
+Survives restarts; avoids re-rendering pages when returning to a book.
+
+Memory layer: same key → packed 1-bit DTM buffer (48 KB) from
+inky_driver.pack_image().  A memory hit hands display-ready bytes straight
+to the display thread — no SD read, PNG decode, rotation, or threshold.
 """
 
 import hashlib
 import logging
+import threading
+from collections import OrderedDict
 from pathlib import Path
 from PIL import Image
 
 import config
 
 log = logging.getLogger(__name__)
+
+# LRU of packed display buffers. 48 KB each; 16 entries ≈ 0.75 MB.
+_MEM_CAPACITY = 16
+_mem: "OrderedDict[tuple, bytes]" = OrderedDict()
+_mem_lock = threading.Lock()
 
 
 def _cache_path(book_id: int, page_index: int, font_size: int, font_family: str) -> Path:
@@ -49,8 +60,31 @@ def put(book_id: int, page_index: int, font_size: int, font_family: str, image: 
         log.warning("Cache write error for %s: %s", path, e)
 
 
+def get_packed(book_id: int, page_index: int, font_size: int, font_family: str) -> "bytes | None":
+    """Return the in-memory packed display buffer for this page, or None on miss."""
+    key = (book_id, page_index, font_size, font_family)
+    with _mem_lock:
+        buf = _mem.get(key)
+        if buf is not None:
+            _mem.move_to_end(key)
+        return buf
+
+
+def put_packed(book_id: int, page_index: int, font_size: int, font_family: str, buf: bytes) -> None:
+    """Store a packed display buffer in the memory layer, evicting the least recently used."""
+    key = (book_id, page_index, font_size, font_family)
+    with _mem_lock:
+        _mem[key] = buf
+        _mem.move_to_end(key)
+        while len(_mem) > _MEM_CAPACITY:
+            _mem.popitem(last=False)
+
+
 def invalidate_book(book_id: int) -> None:
-    """Remove all cached pages for a specific book."""
+    """Remove all cached pages (disk and memory) for a specific book."""
+    with _mem_lock:
+        for key in [k for k in _mem if k[0] == book_id]:
+            del _mem[key]
     if not config.CACHE_DIR.exists():
         return
     for f in config.CACHE_DIR.glob(f"{book_id}_*.png"):
@@ -59,7 +93,9 @@ def invalidate_book(book_id: int) -> None:
 
 
 def clear_all() -> None:
-    """Delete every PNG in the cache directory (called after a global font settings change)."""
+    """Empty both cache layers (called after a global font settings change)."""
+    with _mem_lock:
+        _mem.clear()
     if config.CACHE_DIR.exists():
         for f in config.CACHE_DIR.glob("*.png"):
             f.unlink(missing_ok=True)

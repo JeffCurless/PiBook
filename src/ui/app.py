@@ -148,7 +148,6 @@ class App:
         elif self._state == State.READER:
             if self._page_index > 0:
                 self._page_index -= 1
-                library_db.save_reading_state(self._current_book_id, self._page_index, self._font_size, self._font_family)
                 self._refresh_display(refresh_mode="fast")
 
         elif self._state == State.SETTINGS:
@@ -182,7 +181,6 @@ class App:
         elif self._state == State.READER:
             if self._page_index < self._total_pages - 1:
                 self._page_index += 1
-                library_db.save_reading_state(self._current_book_id, self._page_index, self._font_size, self._font_family)
                 self._refresh_display(refresh_mode="fast")
 
         elif self._state == State.SETTINGS:
@@ -372,7 +370,12 @@ class App:
         """Transition to SLEEP state and asynchronously push the sleep image to the display.
 
         Saves the previous state in _prev_state so _wake() can restore it.
+        Reading position is persisted here — page turns no longer write to
+        SQLite ([024]); sleep, close, repaginate, and shutdown are the
+        durability points.
         """
+        if self._reader and self._current_book_id is not None:
+            library_db.save_reading_state(self._current_book_id, self._page_index, self._font_size, self._font_family)
         self._prev_state = self._state
         self._state = State.SLEEP
         log.info("Entering sleep")
@@ -491,10 +494,11 @@ class App:
         """Render current state and queue it for display.
 
         Rendering (PIL) happens here under the lock — it's fast (milliseconds).
-        The slow hardware update runs on the display thread so the lock is
-        released immediately and button presses are never blocked.
-        After queuing the current page, page N+1 is pre-rendered in the
-        background so the next NEXT press is an instant cache hit.
+        Reader pages come back as packed display buffers (bytes) when cached;
+        other screens as PIL Images.  The slow hardware update runs on the
+        display thread so the lock is released immediately and button presses
+        are never blocked.  After queuing the current page, pages N±1 are
+        pre-rendered in the background so the next press is a memory hit.
 
         refresh_mode overrides config.DISPLAY_REFRESH_MODE for this update:
           "partial" — only changed pixels driven (cursor moves, small UI changes)
@@ -513,7 +517,8 @@ class App:
             log.error("Display refresh error: %s", e)
 
     def _render_current_state(self):
-        """Render a PIL Image for the current FSM state and return it, or None if no render is needed."""
+        """Render the current FSM state and return a PIL Image, a packed display
+        buffer (bytes, READER only), or None if no render is needed."""
         if self._state == State.HOME:
             last = library_db.get_last_read_book()
             title = last["title"] if last else ""
@@ -540,34 +545,41 @@ class App:
             )
 
         elif self._state == State.READER and self._reader:
-            cached = page_cache.get(
+            # Memory layer first: display-ready packed bytes, nothing left to do.
+            packed = page_cache.get_packed(
                 self._current_book_id, self._page_index, self._font_size, self._font_family
             )
-            if cached:
-                return cached
+            if packed:
+                return packed
 
-            page_content = self._reader.get_page(self._page_index)
-            book_title = self._meta.title if self._meta else ""
+            img = page_cache.get(
+                self._current_book_id, self._page_index, self._font_size, self._font_family
+            )
+            if img is None:
+                page_content = self._reader.get_page(self._page_index)
+                book_title = self._meta.title if self._meta else ""
 
-            if self._reader.is_image_based:
-                img = renderer.render_image_page(
-                    page_content,
-                    self._page_index + 1,
-                    self._total_pages,
-                    book_title,
-                )
-            else:
-                img = renderer.render_text_page(
-                    page_content,
-                    self._page_index + 1,
-                    self._total_pages,
-                    book_title,
-                    font_size=self._font_size,
-                    font_family=self._font_family,
-                )
+                if self._reader.is_image_based:
+                    img = renderer.render_image_page(
+                        page_content,
+                        self._page_index + 1,
+                        self._total_pages,
+                        book_title,
+                    )
+                else:
+                    img = renderer.render_text_page(
+                        page_content,
+                        self._page_index + 1,
+                        self._total_pages,
+                        book_title,
+                        font_size=self._font_size,
+                        font_family=self._font_family,
+                    )
+                page_cache.put(self._current_book_id, self._page_index, self._font_size, self._font_family, img)
 
-            page_cache.put(self._current_book_id, self._page_index, self._font_size, self._font_family, img)
-            return img
+            packed = inky_driver.pack_image(img)
+            page_cache.put_packed(self._current_book_id, self._page_index, self._font_size, self._font_family, packed)
+            return packed
 
         elif self._state == State.SETTINGS:
             items = self._get_settings_items()
@@ -595,12 +607,14 @@ class App:
         return None
 
     def _start_prerender(self) -> None:
-        """Pre-render page N+1 into the disk cache on a daemon thread.
+        """Pre-render pages N+1 and N−1 into the caches on a daemon thread.
 
-        Called right after the current page is queued for display, so the 27s
+        Called right after the current page is queued for display, so the
         hardware refresh window is used for rendering rather than wasted.
-        The lock is held only during get_page() (microseconds for text books),
-        then released before the PIL rendering work.
+        Produces both the disk PNG and the packed display buffer, so the
+        next NEXT or PREV press is a memory hit handing ready bytes to the
+        display thread.  The lock is held only during get_page()
+        (microseconds for text books), then released before the PIL work.
         """
         if self._state != State.READER or self._reader is None:
             return
@@ -613,41 +627,50 @@ class App:
         font_family = self._font_family
 
         def _worker() -> None:
-            """Render and cache page N+1 while the display is busy refreshing page N."""
-            for candidate in (page_index + 1,):
+            """Render and cache adjacent pages while the display is busy refreshing page N."""
+            for candidate in (page_index + 1, page_index - 1):
                 if candidate < 0 or candidate >= total_pages:
                     continue
-                if page_cache.get(book_id, candidate, font_size, font_family) is not None:
-                    continue  # already in cache, skip
+                if page_cache.get_packed(book_id, candidate, font_size, font_family) is not None:
+                    continue  # display-ready buffer already cached, skip
 
-                # Acquire lock briefly to call get_page() safely
-                with self._lock:
-                    if self._current_book_id != book_id or self._reader is None:
-                        return  # user changed books — abort
+                img = page_cache.get(book_id, candidate, font_size, font_family)
+                if img is None:
+                    # Acquire lock briefly to call get_page() safely
+                    with self._lock:
+                        if self._current_book_id != book_id or self._reader is None:
+                            return  # user changed books — abort
+                        try:
+                            page_content = self._reader.get_page(candidate)
+                            title = self._meta.title if self._meta else ""
+                            is_image = self._reader.is_image_based
+                        except Exception as e:
+                            log.debug("Pre-render page %d/%d get_page failed: %s", candidate + 1, total_pages, e)
+                            return
+
+                    # PIL rendering is pure-Python — safe outside the lock
                     try:
-                        page_content = self._reader.get_page(candidate)
-                        title = self._meta.title if self._meta else ""
-                        is_image = self._reader.is_image_based
+                        if is_image:
+                            img = renderer.render_image_page(
+                                page_content, candidate + 1, total_pages, title
+                            )
+                        else:
+                            img = renderer.render_text_page(
+                                page_content, candidate + 1, total_pages, title,
+                                font_size=font_size,
+                                font_family=font_family,
+                            )
+                        page_cache.put(book_id, candidate, font_size, font_family, img)
                     except Exception as e:
-                        log.debug("Pre-render page %d/%d get_page failed: %s", candidate + 1, total_pages, e)
-                        return
+                        log.debug("Pre-render page %d/%d render failed: %s", candidate + 1, total_pages, e)
+                        continue
 
-                # PIL rendering is pure-Python — safe outside the lock
                 try:
-                    if is_image:
-                        img = renderer.render_image_page(
-                            page_content, candidate + 1, total_pages, title
-                        )
-                    else:
-                        img = renderer.render_text_page(
-                            page_content, candidate + 1, total_pages, title,
-                            font_size=font_size,
-                            font_family=font_family,
-                        )
-                    page_cache.put(book_id, candidate, font_size, font_family, img)
+                    packed = inky_driver.pack_image(img)
+                    page_cache.put_packed(book_id, candidate, font_size, font_family, packed)
                     log.debug("Pre-rendered page %d/%d (book_id=%d)", candidate + 1, total_pages, book_id)
                 except Exception as e:
-                    log.debug("Pre-render page %d/%d render failed: %s", candidate + 1, total_pages, e)
+                    log.debug("Pre-render page %d/%d pack failed: %s", candidate + 1, total_pages, e)
 
         threading.Thread(target=_worker, daemon=True, name="prerender").start()
 

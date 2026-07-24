@@ -11,6 +11,13 @@ display:
   busy_pin: 17          # GPIO17 (RPi pin 11)             — bonnet fixed
   refresh_mode: full    # "full" (~6.4s) | "fast" (~3.7s) | "partial" (~1s for small changes)
                         # Note: page turns use "fast" and list cursor moves use "partial" automatically, regardless of this setting.
+  idle_powerdown: 60    # Seconds the panel stays powered after a refresh before powering down (POF).
+                        # Refreshes within this window skip the ~1.1s power_up/init sequence, making
+                        # consecutive page turns much faster. Set to 0 to power down immediately after
+                        # every refresh (previous behavior; slightly lower power, slower page turns).
+  spi_baudrate: 8000000 # SPI clock for the bulk image-data writes. adafruit_epd configures the bus at
+                        # 1 MHz (~0.8s for both 48KB frame buffers); the UC8179 write interface is rated
+                        # well above 8 MHz. Reduce to 4000000 or 2000000 if the display shows corruption.
 
 reader:
   font_size: 18        # Default font size in points

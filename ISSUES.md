@@ -9,36 +9,6 @@ Format: **[ID] Title** — description, affected file(s), resolution.
 
 ---
 
-### [030] Auto-full refresh limit removed — unlimited fast refreshes need ghosting validation on hardware
-
-**Severity:** Medium — potential cumulative ghosting / long-term panel DC imbalance
-**Affects:** `src/display/inky_driver.py` (`_UC8179.display()`)
-**Status:** Open — awaiting hardware observation
-
-**Description:**
-The "5 consecutive fast/partial refreshes then force a full refresh" behavior was software-imposed, not a hardware requirement. The UC8179 controller enforces no refresh-count limit; the `_fast_count` counter and `display.auto_full` config were a conservative guard against ghosting buildup, and the value 5 was arbitrary (never measured). All of that code has been removed (`_fast_count`, `_MAX_FAST_REFRESHES`, `config.DISPLAY_AUTO_FULL`, `auto_full` in settings.yaml) — fast refreshes now run indefinitely.
-
-Full refreshes still occur naturally: state transitions (open book, menus, home) use the config default `full` mode, so the panel gets a full clean at every reading-session boundary. Only sustained in-book page turning is now fast-only.
-
-**To validate on hardware:**
-Page through 30–50 pages consecutively with fast refresh and check for ghost text accumulation (faint remnants of prior pages) and stroke-weight drift. The 2-phase fast LUT only drives changed pixels with a short waveform, so residual gray-level drift can accumulate; e-paper vendors generally recommend periodic full refreshes for panel health. If ghosting appears, reinstate the promotion counter with a measured threshold rather than a guessed one.
-
----
-
-### [021] Page cache hits still decode PNG from disk — no in-memory PIL Image layer
-
-**Severity:** High — full SD-card read + PNG decompression on every page navigation
-**Affects:** `src/storage/page_cache.py` (`get()`)
-**Status:** Open
-
-**Description:**
-`page_cache.get()` calls `Image.open(path)` on every cache hit. The disk cache prevents re-rendering, but every page turn still pays a full SD-card read and PNG decompression (~1.1 MB raw pixels per 480×800 RGB image). There is no in-memory dict, LRU cache, or weakref holding previously decoded PIL Images. Back-and-forth navigation between two adjacent pages decodes the same PNG twice per round trip.
-
-**Resolution:**
-Add a module-level `OrderedDict` (or `functools.lru_cache`) holding the last 2–4 decoded PIL Images keyed by `(book_id, page_index, font_size, font_family)`. Check this memory layer before going to disk. Evict on `clear_all()` and `invalidate_book()`.
-
----
-
 ### [022] Struct cache has no in-memory layer — JSON parsed from disk on every book open
 
 **Severity:** High — hundreds of KB of JSON re-parsed on every book open and font-size change
@@ -67,20 +37,6 @@ Store the scaled result in a module-level variable (e.g. `_splash_cache: Image.I
 
 ---
 
-### [024] save_reading_state() called on every page turn — SQLite connect per page flip
-
-**Severity:** Medium — connection setup overhead (1–5 ms) on every PREV/NEXT press
-**Affects:** `src/ui/app.py` (lines 151, 185), `src/storage/library_db.py` (`_conn()`, `save_reading_state()`)
-**Status:** Open
-
-**Description:**
-`_handle_prev()` and `_handle_next()` both call `library_db.save_reading_state()` synchronously before `_refresh_display()` on every page turn. `_conn()` calls `sqlite3.connect()` + sets `row_factory` + issues `PRAGMA foreign_keys = ON` on every call with no connection pooling. Reading position only needs to survive an app restart; it does not need to be durable after every single page flip.
-
-**Resolution:**
-Remove `save_reading_state()` calls from the page-turn handlers. Call it in `_close_book()` (already present at line 366), `_shutdown()` (already present at line 398), and `_repaginate_current_book()` (already present at line 471). Position is preserved at all meaningful durability points without SD-card writes on every button press.
-
----
-
 ### [025] _collect_paragraphs() double-counts nested elements — p inside div found twice
 
 **Severity:** Medium — doubles paginator font measurements and inflates page counts for most EPUBs
@@ -92,41 +48,6 @@ Remove `save_reading_state()` calls from the page-turn handlers. Call it in `_cl
 
 **Resolution:**
 Remove `"div"` from the `find_all` list and use it only as a fallback for elements that are not already covered by the other tags. Alternatively, filter out elements whose nearest block-level ancestor is already in the result set.
-
----
-
-### [026] buf_neg XOR computed unconditionally even when unused in fast/partial mode
-
-**Severity:** Low — 10–30 ms Python loop wasted on every fast/partial display update
-**Affects:** `src/display/inky_driver.py` (`_UC8179.display()` line 170)
-**Status:** Open
-
-**Description:**
-`buf_neg = bytes(b ^ 0xFF for b in buf)` runs unconditionally before the branch that selects `dtm2`. In fast/partial mode after the first frame, `self._last_buf is not None` so `dtm2 = self._last_buf` — `buf_neg` is computed but never used. The Python generator loop iterates over all 48,000 bytes of the packed 1-bit buffer on every display call, wasting ~10–30 ms per fast page turn.
-
-**Resolution:**
-Move the `buf_neg` computation inside the `else` branch (full-refresh / first-frame path) where it is actually needed:
-```python
-if mode in ("fast", "partial") and self._last_buf is not None:
-    dtm1, dtm2 = buf, self._last_buf
-else:
-    buf_neg = bytes(b ^ 0xFF for b in buf)
-    dtm1, dtm2 = buf, buf_neg
-```
-
----
-
-### [027] Prerender only covers page N+1 — backward navigation always hits cold cache
-
-**Severity:** Medium — full synchronous PIL render while lock held on every PREV press
-**Affects:** `src/ui/app.py` (`_start_prerender()` line 616)
-**Status:** Open
-
-**Description:**
-`for candidate in (page_index + 1,):` — a single-element tuple — means `_start_prerender()` never populates page N−1. Every PREV press calls `_render_current_state()` which checks `page_cache.get()` for N−1, always misses, and runs the full `render_text_page()` or `render_image_page()` (30–200 ms) synchronously on the main thread while `self._lock` is held, blocking all GPIO button callbacks for that duration.
-
-**Resolution:**
-Change line 616 to `for candidate in (page_index + 1, page_index - 1):`. The worker loop already handles out-of-range indices and already-cached pages with `continue`, so no other changes are needed.
 
 ---
 
@@ -192,6 +113,113 @@ buf        = bytes(img_thresh.convert("1", dither=Image.NONE).tobytes())
 ---
 
 ## Closed
+
+---
+
+### [032] Bulk SPI writes at 1 MHz + fixed sleeps in adafruit_epd refresh path
+
+**Severity:** Medium — ~1.5 s of avoidable overhead per fast page turn
+**Affects:** `src/display/inky_driver.py` (`display_packed()`, `_refresh_and_wait()`), `config/settings.yaml` (`display.spi_baudrate`)
+**Status:** Fixed — hardware-validated. Fast page turns: 2.6 s → 1.1 s.
+
+**Description:**
+With the panel kept powered ([031]), fast refreshes measured 2.6 s. The adafruit_epd source explains where it went:
+1. The library configures the SPI bus at **1 MHz** — both 48 KB DTM buffers took ~0.8 s of pure bit-clocking.
+2. `update()` sleeps a fixed 0.1 s after DRF, `busy_wait()` polls at 0.1 s granularity and always sleeps 0.2 s after BUSY clears, and our driver called `busy_wait()` a second time after `update()` — paying the 0.2 s tail twice.
+
+**Resolution:**
+1. `display_packed()` reconfigures the locked SPI bus to `display.spi_baudrate` (default 8 MHz) before the bulk DTM writes; back off via settings.yaml if the panel shows corruption.
+2. `_refresh_and_wait()` replaces `_epd.update()` + `_epd.busy_wait()`: sends DRF, waits (bounded) for BUSY to assert, then polls GET_STATUS/BUSY at 10 ms granularity with no trailing sleep.
+3. Per-phase debug log (`Refresh phases: init/DTM write/waveform`) attributes the remaining time.
+
+**Validation result (hardware, 2026-07-23):**
+Steady 1.1 s per fast page turn: init 0 ms (power/LUT skip confirmed working), DTM write 260 ms (both buffers at 8 MHz + command/Python overhead), waveform 876–885 ms. No image corruption at 8 MHz. Note: the true fast waveform + BUSY time is ~880 ms — the ~350 ms figure recorded in [019] was an underestimate. The waveform is now the dominant term; further gains require LUT timing changes ([018]-adjacent territory) rather than driver overhead removal.
+
+---
+
+### [031] Panel kept powered between refreshes
+
+**Severity:** Medium
+**Affects:** `src/display/inky_driver.py` (`display_packed()`, `power_down_if_idle()`, `_show_worker()`), `config/settings.yaml` (`display.idle_powerdown`)
+**Status:** Fixed — hardware-validated. Fast page turns: 3.7 s → 2.6 s.
+
+**Description:**
+`display()` previously ran `power_up()` → refresh → `power_down()` on every call. The driver now tracks `_powered` and `_lut_mode`: fast/partial refreshes skip `power_up()` and the fast-LUT reload when the panel is already powered. The display worker powers the panel down (POF) after `display.idle_powerdown` seconds (default 60) with no new frames; `0` restores power-down-after-every-refresh. Full refreshes replicate the validated cold sequence (POF → reset → OTP init).
+
+**Validation result (hardware, 2026-07-23):**
+Consecutive fast page turns measured at a steady 2.6 s (was 3.7 s) with `Frame ready in 0.0ms` — the packed-buffer cache and prerender kept every page turn a memory hit. The `power_up()` overhead was therefore ~1.1 s; the remaining 2.6 s is addressed in [032].
+
+---
+
+### [021] Page cache hits still decode PNG from disk — no in-memory layer
+
+**Severity:** High — full SD-card read + PNG decompression on every page navigation
+**Affects:** `src/storage/page_cache.py`, `src/ui/app.py` (`_render_current_state()`), `src/display/inky_driver.py`
+**Status:** Fixed
+
+**Description:**
+`page_cache.get()` called `Image.open(path)` on every cache hit, so every page turn paid an SD-card read and PNG decode, followed by RGB rotation, grayscale conversion, thresholding, and 1-bit packing on the display thread.
+
+**Resolution:**
+Went further than the originally proposed PIL-Image memory layer: the memory layer stores the final packed 1-bit DTM buffer (48 KB) instead of a decoded RGB image (~1.1 MB). `inky_driver.pack_image()` performs rotate + threshold + pack once; `page_cache.get_packed()`/`put_packed()` hold the last 16 buffers in an `OrderedDict` LRU (~0.75 MB max) guarded by a lock. A memory hit hands display-ready bytes straight to SPI via `display_packed()` — zero image processing on the page-turn path. The prerender worker populates the packed layer for pages N±1. Disk PNGs remain as the persistent second layer; memory layer is evicted by `clear_all()` and `invalidate_book()`. The threshold also moved from a Python lambda to a 256-entry `point()` table that runs in C.
+
+---
+
+### [024] save_reading_state() called on every page turn — SQLite connect per page flip
+
+**Severity:** Medium — connection setup + SD write on every PREV/NEXT press
+**Affects:** `src/ui/app.py` (`_handle_prev()`, `_handle_next()`, `_sleep()`)
+**Status:** Fixed
+
+**Description:**
+`_handle_prev()` and `_handle_next()` called `library_db.save_reading_state()` synchronously on every page turn, opening a new SQLite connection and writing to the SD card per button press.
+
+**Resolution:**
+Removed the calls from the page-turn handlers. Reading position is persisted at the durability points: `_close_book()`, `_shutdown()`, `_repaginate_current_book()`, and (newly added) `_sleep()` — covering the power-button-off usage pattern. A hard power loss mid-session loses at most the position since the last of those events.
+
+---
+
+### [026] buf_neg XOR computed unconditionally even when unused in fast/partial mode
+
+**Severity:** Low — 10–30 ms Python loop wasted on every fast/partial display update
+**Affects:** `src/display/inky_driver.py` (`display_packed()`)
+**Status:** Fixed
+
+**Description:**
+`buf_neg = bytes(b ^ 0xFF for b in buf)` ran unconditionally; in fast/partial mode after the first frame the result was never used.
+
+**Resolution:**
+The inverse-buffer computation now lives inside the full-refresh/first-frame `else` branch of `display_packed()`, where it is actually needed. Fast page turns skip the 48,000-byte XOR loop entirely.
+
+---
+
+### [027] Prerender only covers page N+1 — backward navigation always hits cold cache
+
+**Severity:** Medium — full synchronous PIL render while lock held on every PREV press
+**Affects:** `src/ui/app.py` (`_start_prerender()`)
+**Status:** Fixed
+
+**Description:**
+The prerender candidate tuple contained only `page_index + 1`, so PREV always missed the cache and rendered synchronously under the App lock, blocking GPIO callbacks.
+
+**Resolution:**
+Candidates are now `(page_index + 1, page_index - 1)`. The worker also checks the packed memory layer first, reuses disk PNGs when present (decode + pack only, no re-render), and stores the packed display buffer so both NEXT and PREV are memory hits.
+
+---
+
+### [030] Auto-full refresh limit removed — unlimited fast refreshes validated on hardware
+
+**Severity:** Medium — potential cumulative ghosting / long-term panel DC imbalance
+**Affects:** `src/display/inky_driver.py` (`_UC8179.display()`)
+**Status:** Fixed — hardware-validated, 40 consecutive fast page turns with no leftover artifacts
+
+**Description:**
+The "5 consecutive fast/partial refreshes then force a full refresh" behavior was software-imposed, not a hardware requirement. The UC8179 controller enforces no refresh-count limit; the `_fast_count` counter and `display.auto_full` config were a conservative guard against ghosting buildup, and the value 5 was arbitrary (never measured). All of that code was removed (`_fast_count`, `_MAX_FAST_REFRESHES`, `config.DISPLAY_AUTO_FULL`, `auto_full` in settings.yaml) — fast refreshes now run indefinitely.
+
+Full refreshes still occur naturally: state transitions (open book, menus, home) use the config default `full` mode, so the panel gets a full clean at every reading-session boundary. Only sustained in-book page turning is fast-only.
+
+**Validation result (hardware):**
+40 consecutive fast page turns showed no ghost text accumulation and no visible artifacts. The DTM2 = actual-previous-frame comparison (from [019]) keeps drive limited to genuinely changed pixels, which appears sufficient to prevent buildup. If ghosting is ever observed in longer sessions, reinstate the promotion counter with a measured threshold.
 
 ---
 
