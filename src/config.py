@@ -153,6 +153,8 @@ DISPLAY_DC_PIN      = get("display", "dc_pin", 22)
 DISPLAY_RESET_PIN   = get("display", "reset_pin", 27)
 DISPLAY_BUSY_PIN    = get("display", "busy_pin", 17)
 DISPLAY_REFRESH_MODE = get("display", "refresh_mode", "full")
+DISPLAY_IDLE_POWERDOWN = get("display", "idle_powerdown", 60)  # seconds; 0 = power down after every refresh
+DISPLAY_SPI_BAUDRATE = get("display", "spi_baudrate", 8_000_000)  # Hz for bulk DTM writes (adafruit_epd inits the bus at 1 MHz)
 
 BOOKS_DIR = Path(os.path.expanduser(get("storage", "books_dir", "~/Books")))
 CACHE_DIR = Path(os.path.expanduser(get("storage", "cache_dir", "~/.pibook/cache")))

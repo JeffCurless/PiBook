@@ -30,6 +30,12 @@ _display = None
 
 _show_queue: queue.Queue = queue.Queue(maxsize=1)
 
+# 1-bit conversion threshold (see [018]): PIL TrueType anti-aliasing produces
+# gray halos (~40-120) around strokes; 128 makes those halos black (too thick).
+# 180 discards the light fringe for more uniform stroke weights.
+_THRESHOLD = 180
+_THRESHOLD_LUT = [0] * _THRESHOLD + [255] * (256 - _THRESHOLD)
+
 
 # ---------------------------------------------------------------------------
 # UC8179 hardware driver — hybrid adafruit_epd + direct image write
@@ -58,16 +64,21 @@ class _UC8179:
     """UC8179 driver using adafruit_epd for hardware control.
 
     adafruit_epd.uc8179.Adafruit_UC8179.power_up() is the only sequence
-    confirmed to make the display respond.  display() calls:
-      1. _epd.power_up()        — hardware reset + full UC8179 init (OTP LUT)
-      2. [fast mode] _load_fast_lut() — override OTP with 2-phase register LUT
+    confirmed to make the display respond.  display_packed() calls:
+      1. [if not powered] _epd.power_up() — hardware reset + full UC8179 init (OTP LUT)
+      2. [fast mode, if fast LUT not loaded] _load_fast_lut() — override OTP with 2-phase register LUT
       3. _epd.write_ram(0)      — sends DTM1 (0x10) command
       4. direct spi_device.write(buf) — our correctly-bit-ordered image data
       5. _epd.write_ram(1)      — sends DTM2 (0x13) command
       6. direct spi_device.write(buf_inv) — inverse or previous-frame bytes
       7. _epd.update()          — sends DRF (0x12)
       8. _epd.busy_wait()       — polls BUSY pin (with 0x71 GET_STATUS)
-      9. _epd.power_down()      — sends POF (0x02)
+
+    The panel is left powered after a refresh so consecutive page turns skip
+    the expensive power_up/init/LUT-load sequence.  The display worker thread
+    calls power_down_if_idle() after config.DISPLAY_IDLE_POWERDOWN seconds
+    with no new frames.  All panel access happens on the display worker
+    thread (the synchronous show() path is only used at shutdown).
     """
 
     WIDTH  = 800
@@ -76,7 +87,8 @@ class _UC8179:
     def __init__(self, dc_pin: int, rst_pin: int, busy_pin: int):
         """Initialize SPI bus, GPIO pins, and the Adafruit_UC8179 controller instance.
 
-        Also initializes _last_buf (previous-frame bytes used in partial mode).
+        Also initializes _last_buf (previous-frame bytes used in partial mode),
+        _powered (panel drive rails on), and _lut_mode (which LUT is loaded).
         """
         import board
         import busio
@@ -95,6 +107,9 @@ class _UC8179:
             rst_pin=rst, busy_pin=busy,
         )
         self._last_buf: bytes | None = None
+        self._powered: bool = False
+        self._lut_mode: str | None = None   # "otp" | "fast" | None (powered off)
+        self._spi_baudrate: int = getattr(config, "DISPLAY_SPI_BAUDRATE", 8_000_000)
 
     @property
     def width(self) -> int:
@@ -124,25 +139,25 @@ class _UC8179:
         """Send an 800×480 landscape PIL Image to the panel and refresh.
 
         Image must already be 800×480 (landscape, post-rotation).
-        Converts to 1-bit via grayscale threshold at 180 (see comment below).
-        PIL "1" tobytes() MSB-first packing matches UC8179 DTM1 directly.
+        Converts to display-ready packed 1-bit bytes, then delegates to
+        display_packed().  mode overrides config.DISPLAY_REFRESH_MODE.
+        """
+        self.display_packed(_pack_prepared(image), mode=mode)
+
+    def display_packed(self, buf: bytes, *, mode: str | None = None) -> None:
+        """Send a packed 1-bit 800×480 DTM buffer (48,000 bytes) to the panel and refresh.
+
+        buf must come from _pack_prepared() / pack_image() — MSB-first,
+        1=white / 0=black, matching the UC8179 DTM1 bit convention.
 
         mode overrides config.DISPLAY_REFRESH_MODE for this single call.
+        The panel is left powered afterwards; the display worker powers it
+        down via power_down_if_idle() once no frames arrive for a while.
         """
         import time
 
         mode = mode if mode is not None else config.DISPLAY_REFRESH_MODE
-
-        # Convert to 1-bit via grayscale with threshold at 180.
-        # PIL renders TrueType fonts with sub-pixel anti-aliasing, producing
-        # gray edge pixels (values ~40-120) around strokes. A hard threshold
-        # at 128 converts that halo to black, making curved/diagonal strokes
-        # (t, r, g, f, a) appear thicker and darker than straight strokes.
-        # Threshold at 180 discards the lighter anti-aliasing fringe, keeping
-        # only the core of each stroke and producing more uniform line weights.
-        img_gray   = image.convert("L")
-        img_thresh = img_gray.point(lambda x: 255 if x >= 180 else 0)
-        buf        = bytes(img_thresh.convert("1", dither=Image.NONE).tobytes())
+        t_start = time.monotonic()
 
         # DTM1 (0x10) = new target frame.  DTM2 (0x13) = reference/previous frame.
         # The UC8179 register LUT compares DTM1 vs DTM2 per pixel; LUTKW fires where
@@ -152,27 +167,46 @@ class _UC8179:
         # Full/OTP mode: DTM2 = ~DTM1 so every pixel appears changed → OTP LUT drives all.
         # Fast/partial mode: DTM2 = _last_buf (actual previous frame) → only changed pixels driven.
         # First fast/partial call (no _last_buf yet) falls back to full-mode layout.
-        buf_neg = bytes(b ^ 0xFF for b in buf)
         if mode in ("fast", "partial") and self._last_buf is not None:
             dtm1 = buf
             dtm2 = self._last_buf
         else:
             dtm1 = buf
-            dtm2 = buf_neg
+            dtm2 = bytes(b ^ 0xFF for b in buf)
 
         self._last_buf = buf
 
-        # 1. power_up(): hardware reset + init using OTP LUT
-        self._epd.power_up()
-
-        # 2. [fast/partial] Override OTP LUT with short register LUT waveforms
+        # 1+2. Panel power/LUT state.  power_up() hardware-resets the chip and
+        # re-inits with the OTP LUT, so it is skipped when the panel is already
+        # powered — that reset+init is most of the fast-refresh cycle time.
+        # The fast register LUT survives across refreshes while powered, so it
+        # is only reloaded after a power_up.  Full refreshes replicate the
+        # hardware-validated cold sequence (POF → reset → OTP init).
         if mode in ("fast", "partial"):
-            self._load_fast_lut()
+            if not self._powered:
+                self._epd.power_up()
+                self._powered = True
+                self._lut_mode = "otp"
+            if self._lut_mode != "fast":
+                self._load_fast_lut()
+                self._lut_mode = "fast"
+        else:
+            if self._powered:
+                self._epd.power_down()
+            self._epd.power_up()
+            self._powered = True
+            self._lut_mode = "otp"
 
-        # 3+4. DTM1 — new target frame
+        t_init = time.monotonic()
+
+        # 3+4. DTM1 — new target frame.  adafruit_epd configures the bus at
+        # 1 MHz (~0.4 s per 48 KB buffer); reconfigure to the faster rate for
+        # the bulk writes while we hold the lock.  Chunks stay at 4096 bytes —
+        # the Pi spidev transfer buffer default.
         self._epd.write_ram(0)
         while not self._epd.spi_device.try_lock():
             time.sleep(0.01)
+        self._epd.spi_device.configure(baudrate=self._spi_baudrate, polarity=0, phase=0)
         self._epd._dc.value = True
         mv = memoryview(dtm1)
         for i in range(0, len(dtm1), 4096):
@@ -184,6 +218,7 @@ class _UC8179:
         self._epd.write_ram(1)
         while not self._epd.spi_device.try_lock():
             time.sleep(0.01)
+        self._epd.spi_device.configure(baudrate=self._spi_baudrate, polarity=0, phase=0)
         self._epd._dc.value = True
         mv2 = memoryview(dtm2)
         for i in range(0, len(dtm2), 4096):
@@ -191,33 +226,123 @@ class _UC8179:
         self._epd._cs.value = True
         self._epd.spi_device.unlock()
 
-        # 7-9. update() → DRF, busy_wait() → 0x71 polling, power_down()
-        self._epd.update()
-        self._epd.busy_wait()
-        self._epd.power_down()
+        t_write = time.monotonic()
+
+        # 7+8. DRF + BUSY wait.  Not _epd.update()/busy_wait(): update() sleeps
+        # a fixed 0.1 s before waiting, busy_wait() polls at 0.1 s granularity
+        # and always sleeps another 0.2 s after BUSY clears — ~0.5 s of slop
+        # around a ~0.35 s fast waveform, and calling both waited twice.
+        # No power_down here — the panel stays powered so the next page turn
+        # skips power_up/init.
+        self._refresh_and_wait()
+
+        log.debug("Refresh phases: init %.0fms, DTM write %.0fms, waveform %.0fms (mode=%s)",
+                  (t_init - t_start) * 1000, (t_write - t_init) * 1000,
+                  (time.monotonic() - t_write) * 1000, mode)
+
+    def _refresh_and_wait(self) -> None:
+        """Send DRF (0x12) and poll BUSY at 10 ms granularity until the refresh completes.
+
+        BUSY is active-low: it drops when the waveform starts and rises when
+        done.  GET_STATUS (0x71) is sent before each poll — the UC8179 updates
+        its busy flag in response, matching adafruit_epd's busy_wait().  The
+        assert-wait loop is bounded so a missed BUSY assertion cannot hang or
+        exit early.
+        """
+        import time
+        self._epd.command(0x12)  # DRF
+        deadline = time.monotonic() + 0.5
+        while self._epd._busy.value and time.monotonic() < deadline:
+            time.sleep(0.005)    # wait for BUSY to assert (go low)
+        while not self._epd._busy.value:
+            self._epd.command(0x71)  # GET_STATUS
+            time.sleep(0.01)
+
+    def power_down_if_idle(self) -> None:
+        """Power off the panel drive rails (POF) if currently powered. Idempotent.
+
+        Called by the display worker after the idle timeout, and by the
+        synchronous show() path so the panel is off before system shutdown.
+        """
+        if self._powered:
+            self._epd.power_down()
+            self._powered = False
+            self._lut_mode = None
+            log.debug("Panel powered down (idle).")
 
     def close(self) -> None:
-        """No-op. Hardware teardown is handled by power_down() at the end of each display() call."""
-        pass
+        """Power down the panel if it is still on."""
+        self.power_down_if_idle()
 
 
 # ---------------------------------------------------------------------------
 # PiBook driver interface
 # ---------------------------------------------------------------------------
 
+def _pack_prepared(image: Image.Image) -> bytes:
+    """Convert an 800×480 landscape PIL Image to packed 1-bit DTM bytes.
+
+    Grayscale → threshold at _THRESHOLD (table lookup runs in C) → 1-bit pack.
+    PIL "1" tobytes() MSB-first, 1=white / 0=black matches UC8179 DTM1 directly.
+    """
+    img_thresh = image.convert("L").point(_THRESHOLD_LUT)
+    return img_thresh.convert("1", dither=Image.NONE).tobytes()
+
+
+def pack_image(image: Image.Image) -> bytes:
+    """Convert a portrait (480×800) render into the display-ready packed DTM buffer.
+
+    Rotation, threshold, and 1-bit packing all happen here, so callers can
+    precompute and cache the exact bytes the display thread hands to SPI.
+    Pure PIL — works identically in mock mode.
+    """
+    return _pack_prepared(_prepare_image(image))
+
+
+def _unpack_to_portrait(buf: bytes) -> Image.Image:
+    """Reconstruct a portrait grayscale image from a packed DTM buffer (mock display)."""
+    frame = Image.frombytes("1", (_UC8179.WIDTH, _UC8179.HEIGHT), buf).convert("L")
+    rotation = config.DISPLAY_ROTATION
+    if rotation:
+        frame = frame.rotate(-rotation, expand=True)
+    return frame
+
+
 def _show_worker() -> None:
-    """Background display thread target. Dequeues (image, mode) pairs from _show_queue and calls
-    _display.display() (blocking, ~3 s full refresh). In mock mode, saves as PNG instead."""
+    """Background display thread target.
+
+    Dequeues (frame, mode) pairs from _show_queue — frame is either a prepared
+    PIL Image or a packed DTM buffer (bytes) — and refreshes the panel.  When
+    no frame arrives for config.DISPLAY_IDLE_POWERDOWN seconds, the panel is
+    powered down; 0 powers down immediately after every refresh.  In mock
+    mode, frames are saved as PNG instead.
+    """
     import time
+    idle_timeout = getattr(config, "DISPLAY_IDLE_POWERDOWN", 60)
     while True:
-        img, mode = _show_queue.get()
+        try:
+            if _MOCK or idle_timeout <= 0:
+                frame, mode = _show_queue.get()
+            else:
+                frame, mode = _show_queue.get(timeout=idle_timeout)
+        except queue.Empty:
+            _display.power_down_if_idle()
+            continue
+        packed = isinstance(frame, (bytes, bytearray))
         if _MOCK:
+            img = _unpack_to_portrait(frame) if packed else frame
             img.save("/tmp/pibook_screen.png")
             log.info("Mock display: saved to /tmp/pibook_screen.png")
             continue
-        log.debug("Display worker starting hardware update (%dx%d, mode=%s).", img.width, img.height, mode or "config")
+        log.debug("Display worker starting hardware update (%s, mode=%s).",
+                  "packed" if packed else f"{frame.width}x{frame.height}", mode or "config")
         t0 = time.monotonic()
-        _display.display(img, mode=mode)
+        if packed:
+            _display.display_packed(frame, mode=mode)
+        else:
+            _display.display(frame, mode=mode)
+        if idle_timeout <= 0:
+            _display.power_down_if_idle()
         log.debug("Display worker finished in %.1fs.", time.monotonic() - t0)
 
 
@@ -261,39 +386,46 @@ def _prepare_image(image: Image.Image) -> Image.Image:
     rotation = config.DISPLAY_ROTATION
     if rotation:
         image = image.rotate(rotation, expand=True)
-    target = (_display.width, _display.height)
+    target = (_UC8179.WIDTH, _UC8179.HEIGHT)
     if image.size != target:
         image = image.resize(target, Image.LANCZOS)
     return image
 
 
 def show(image: Image.Image, *, mode: str | None = None, mock_path: str = "/tmp/pibook_screen.png") -> None:
-    """Push a PIL Image to the display (blocking). mode overrides config.DISPLAY_REFRESH_MODE."""
+    """Push a PIL Image to the display (blocking). mode overrides config.DISPLAY_REFRESH_MODE.
+
+    Powers the panel down afterwards — this synchronous path is only used for
+    shutdown/clear, where the panel must not be left driven.
+    """
     if _MOCK:
         image.save(mock_path)
         log.info("Mock display: saved to %s", mock_path)
         return
     image = _prepare_image(image)
     _display.display(image, mode=mode)
+    _display.power_down_if_idle()
     log.debug("Display updated.")
 
 
-def async_show(image: Image.Image, *, mode: str | None = None) -> None:
-    """Prepare and queue an image, dropping any unshown pending frame.
+def async_show(frame: "Image.Image | bytes", *, mode: str | None = None) -> None:
+    """Queue a frame for display, dropping any unshown pending frame.
 
+    frame is either a portrait PIL Image (prepared here) or a packed DTM
+    buffer from pack_image() (handed to the display thread as-is).
     mode overrides config.DISPLAY_REFRESH_MODE for this update.
     """
     import time
-    if not _MOCK:
+    if not _MOCK and isinstance(frame, Image.Image):
         t0 = time.monotonic()
-        image = _prepare_image(image)
+        frame = _prepare_image(frame)
         log.debug("Image prepared in %.1fms (now %dx%d).",
-                  (time.monotonic() - t0) * 1000, image.width, image.height)
+                  (time.monotonic() - t0) * 1000, frame.width, frame.height)
     try:
         _show_queue.get_nowait()
     except queue.Empty:
         pass
-    _show_queue.put((image, mode))
+    _show_queue.put((frame, mode))
 
 
 def clear(color=(255, 255, 255)) -> None:
