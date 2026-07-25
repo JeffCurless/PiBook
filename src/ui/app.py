@@ -395,23 +395,36 @@ class App:
         return False
 
     def _shutdown(self) -> None:
-        """Save reading state, close the reader, then invoke 'sudo shutdown -h now'."""
+        """Save reading state, close the reader, paint the startup screen, then invoke an orderly OS shutdown.
+
+        Renders the same image `_render_current_state()` would show for HOME so the
+        panel already displays the startup screen while powered off — no separate
+        "poweroff" image, and no extra refresh needed on next boot. Battery power
+        itself is cut manually via the PowerBoost 1000C's EN-GND switch (see
+        docs/hardware_wiring.md); nothing here drives that pin.
+
+        The actual `sudo shutdown -h now` only runs if `inky_driver` detected a real
+        UC8179 panel at startup — otherwise this is a dev/mock run (possibly on a
+        machine that is itself some other Raspberry Pi, not the reader hardware) and
+        the OS-level shutdown is skipped so it doesn't power off the wrong machine.
+        """
         log.info("Shutting down...")
         if self._reader:
             library_db.save_reading_state(self._current_book_id, self._page_index, self._font_size, self._font_family)
             self._reader.close()
-        offscreen_path = config.resolve_image_path("offscreen")
-        if offscreen_path.exists():
-            from PIL import Image
-            W, H = config.DISPLAY_WIDTH, config.DISPLAY_HEIGHT
-            img = Image.open(str(offscreen_path)).convert("RGB")
-            scale = max(W / img.width, H / img.height)
-            img = img.resize((int(img.width * scale), int(img.height * scale)), Image.LANCZOS)
-            x_off = (img.width - W) // 2
-            y_off = (img.height - H) // 2
-            img = img.crop((x_off, y_off, x_off + W, y_off + H))
-            inky_driver.show(img)
-        subprocess.run(["sudo", "shutdown", "-h", "now"])
+        last = library_db.get_last_read_book()
+        img = renderer.render_home_screen(
+            recent_title=last["title"] if last else "",
+            web_ip=self._web_ip,
+            usb_mode=self._usb_mode,
+            version=config.VERSION,
+        )
+        inky_driver.show(img)
+        if inky_driver.is_mock():
+            log.warning("No eInk panel detected (mock display) — skipping 'sudo shutdown -h now' "
+                        "so this machine isn't powered off for real.")
+        else:
+            subprocess.run(["sudo", "shutdown", "-h", "now"])
 
     def _show_reader_menu(self) -> None:
         """Cycle font sizes (SELECT in reader) and re-paginate the current book."""

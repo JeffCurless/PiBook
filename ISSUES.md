@@ -114,7 +114,7 @@ buf        = bytes(img_thresh.convert("1", dither=Image.NONE).tobytes())
 
 **Severity:** Low — continued idle battery drain after shutdown, not a functional bug
 **Affects:** `src/ui/app.py` (`_shutdown()`); hardware wiring — PowerBoost 1000C `EN` pin
-**Status:** Open
+**Status:** Open — design decided (manual `EN`/`GND` switch); physical switch not yet wired in
 
 **Description:**
 The PowerBoost 1000C (see `docs/hardware_wiring.md`, `README.md` §2.4) has no built-in
@@ -123,19 +123,54 @@ runs, the Pi enters its low-power halt state, but the PowerBoost's 5V output sta
 small idle draw continues until the board is physically disabled (`EN` pulled low) or the battery
 is disconnected.
 
-**To investigate / next steps:**
-- Wire the PowerBoost 1000C's `EN` pin to a spare GPIO (hardware step).
-- Drive that GPIO low from `_shutdown()` in `src/ui/app.py`, after reading state is saved and the
-  shutdown sequence has progressed far enough that cutting power won't interrupt the halt (software
-  step) — likely needs a short delay after `sudo shutdown -h now` before pulling `EN` low.
-- Confirm the chosen GPIO doesn't conflict with existing button/display pin assignments in
-  `docs/hardware_wiring.md`.
+**Why a GPIO-driven cutoff doesn't work:** the original plan here was to wire `EN` to a spare GPIO
+and drive it low from `_shutdown()`. That doesn't produce a stable off state — `EN` floats enabled
+by default, and the instant the Pi actually halts and loses power, the GPIO driving it goes
+high-impedance too. The PowerBoost's internal pull-up then re-enables the 5V rail and the Pi
+reboots itself. A bare GPIO cutoff is a boot loop, not an off switch; holding `EN` low in a way
+that survives the Pi losing its own power needs something not powered by the Pi at all.
+
+**Resolution:** a physical SPDT switch wired directly in series between `EN` and `GND`, independent
+of any GPIO. `_shutdown()` (`src/ui/app.py`) still performs the orderly software shutdown — save
+reading state, close the reader, paint the startup screen, `sudo shutdown -h now` — and the user
+flips the switch once the Pi has halted to cut power completely, then flips it back to restart.
+Documented in `docs/hardware_wiring.md` ("Power Cutoff Switch") and `README.md` §2.4/§9/§16.
+The switch itself still needs to be physically wired in on the hardware.
 
 ---
 
 ---
 
 ## Closed
+
+---
+
+### [034] `_shutdown()` ran a real `sudo shutdown -h now` on a non-reader machine
+
+**Severity:** High — powered off a real machine unintentionally during development
+**Affects:** `src/ui/app.py` (`_shutdown()`)
+**Status:** Fixed
+
+**Description:**
+`_shutdown()` called `subprocess.run(["sudo", "shutdown", "-h", "now"])` unconditionally, with no
+check for whether the app was actually running on the PiBook reader hardware. `inky_driver` and
+`input.buttons` both already fall back to mock mode when their respective hardware isn't present,
+but `_shutdown()` didn't consult either flag, so reaching the shutdown path during mock-mode
+development — e.g. the keyboard mock's `x` key (POWER long) — issued a real, passwordless (per
+`setup.sh`'s sudoers entry) OS shutdown against whatever machine happened to be running the code.
+This is exactly what happened during development: mock-mode testing shut down a real machine.
+
+**Why a Raspberry-Pi-identity check isn't the fix:** the first fix attempt added a
+`/proc/device-tree/model` check (`config.IS_RASPBERRY_PI`) to gate the shutdown call. That's wrong
+for this project specifically — development can happen *on* a Raspberry Pi that isn't the reader
+hardware (e.g. a Pi-based workstation), so a "is this some Raspberry Pi" check doesn't distinguish
+"this is the eReader" from "this is any other Pi in the house." It would not have prevented this
+exact incident.
+
+**Resolution:** gate the real shutdown call on `inky_driver.is_mock()` instead — a new accessor
+around the module's existing `_MOCK` flag, which is already set correctly based on whether the
+actual UC8179 panel hardware responded at startup, independent of what SoC is underneath. If no
+panel was detected, `_shutdown()` logs a warning and skips `subprocess.run(...)` entirely.
 
 ---
 

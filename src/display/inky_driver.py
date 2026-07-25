@@ -369,6 +369,11 @@ def _init_display() -> None:
 _init_display()
 
 
+def is_mock() -> bool:
+    """Return True if no real UC8179 panel was detected at startup (running off-hardware)."""
+    return _MOCK
+
+
 def width() -> int:
     """Return the configured display canvas width in pixels (portrait orientation)."""
     return config.DISPLAY_WIDTH
