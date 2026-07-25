@@ -6,7 +6,7 @@ Before=pibook.service
 
 [Service]
 Type=oneshot
-ExecStart=/bin/bash PIBOOK_SCRIPT_DIR/scripts/power_save.sh
+ExecStart=/bin/bash /home/pi/workspace/PiBook/scripts/power_save.sh
 RemainAfterExit=yes
 
 [Install]

@@ -20,8 +20,8 @@ ssh pi@pibook.local
 ## 3. Clone the Repository
 
 ```bash
-git clone <repo-url> ~/workspace/ePaper
-cd ~/workspace/ePaper
+git clone <repo-url> ~/workspace/PiBook
+cd ~/workspace/PiBook
 ```
 
 ## 4. Run Setup
@@ -82,13 +82,13 @@ Open a browser to `http://pibook.local:8080` and upload an EPUB or PDF.
 ### USB mass storage not working
 - Ensure you're using the **OTG USB port** (labeled "USB"), not the power port.
 - Use a data-capable USB cable (not charge-only).
-- Verify `/data/pibook.img` exists and `dtoverlay=dwc2` is in `/boot/config.txt`.
+- Verify `/data/pibook.img` exists and `dtoverlay=dwc2` is in `/boot/firmware/config.txt` (or `/boot/config.txt` on older Pi OS releases).
 
 ## Manual Operation
 
 ```bash
 # Start manually (with virtual env)
-cd ~/workspace/ePaper
+cd ~/workspace/PiBook
 source .venv/bin/activate
 python src/main.py
 
@@ -102,7 +102,7 @@ journalctl -u pibook -f    # Live logs
 ## Updating
 
 ```bash
-cd ~/workspace/ePaper
+cd ~/workspace/PiBook
 git pull
 source .venv/bin/activate
 pip install -r requirements.txt -q

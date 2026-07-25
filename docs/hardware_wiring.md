@@ -8,12 +8,12 @@
                        GPIO3  (5) (6)  GND
                        GPIO4  (7) (8)  GPIO14
                          GND  (9) (10) GPIO15
-                      GPIO17 (11) (12) GPIO18  ← RST (display)
-                      GPIO27 (13) (14) GND
-                      GPIO22 (15) (16) GPIO23  ← BUSY (display)
+                      GPIO17 (11) (12) GPIO18  ← BUSY (display)
+                      GPIO27 (13) (14) GND     ← RST (display)
+                      GPIO22 (15) (16) GPIO23  ← DC (display)
                          3V3 (17) (18) GPIO24  ← BACK button
                       GPIO10 (19) (20) GND     ← MOSI (display)
-                       GPIO9 (21) (22) GPIO25  ← DC (display)
+                       GPIO9 (21) (22) GPIO25
                       GPIO11 (23) (24) GPIO8   ← SCLK / CS (display)
                          GND (25) (26) GPIO7
                        GPIO0 (27) (28) GPIO1
@@ -52,10 +52,10 @@ The passive breakout maps FPC pins 1:1 to numbered header positions.
 | VDDIO  | —        | Pin 1  (3.3V)    | Pin 15             | VDDIO           |
 | GND    | —        | Pin 6  (GND)     | Pin 17             | VSS             |
 | BS1    | —        | Pin 6  (GND) †   | Pin  8             | BS1             |
-| RST    | GPIO17   | Pin 11           | Pin 10             | RES             |
-| BUSY   | GPIO23   | Pin 16           | Pin  9             | BUSY            |
+| RST    | GPIO27   | Pin 13           | Pin 10             | RES             |
+| BUSY   | GPIO17   | Pin 11           | Pin  9             | BUSY            |
 | MOSI   | GPIO10   | Pin 19           | Pin 14             | SDA             |
-| DC     | GPIO25   | Pin 22           | Pin 11             | D/C             |
+| DC     | GPIO22   | Pin 15           | Pin 11             | D/C             |
 | SCLK   | GPIO11   | Pin 23           | Pin 13             | SCL             |
 | CS     | GPIO8    | Pin 24           | Pin 12             | CS              |
 
@@ -107,26 +107,8 @@ batteries below ~1500mAh risk missing the 4-hour floor under conservative draw.
 **Behavioral note:** the PowerBoost 1000C has no built-in auto-detect-halt cutoff. After
 `sudo shutdown -h now`, the Pi enters its low-power halt state, but the PowerBoost's 5V output
 stays enabled — a small idle draw continues until the board is physically disabled (`EN` pulled
-low) or the battery is disconnected. (The previously-considered Pimoroni LiPo SHIM supports this
-via its `EN`/GPIO4 pin plus Pimoroni's separate `clean-shutdown` daemon — but that daemon was
-never wired into this project either, so this isn't a regression.) Wiring `EN` to a spare GPIO
-and driving it low from `_shutdown()` would be a possible future enhancement for either board, not
-currently implemented.
-
-### Alternatives considered
-
-- **Pimoroni LiPo SHIM for Pico (PIM557)** — built for the RP2040 Pico's VSYS/VBUS/3V3_EN pins.
-  It has no boost regulator of its own (VSYS just passes near-raw, charge-protected battery
-  voltage, relying on the Pico's own onboard buck-boost regulator). The Pi Zero 2 W has no
-  equivalent onboard regulator or VSYS-style pins — incompatible.
-- **Pimoroni LiPo SHIM (PIM185, "Zero LiPo")** — TPS61232 boost to 5V, slots directly onto the
-  GPIO header. No charging circuit; would need a separate external TP4056 charger module.
-- **Adafruit PowerBoost 500 (1944)** — same TPS61090 boost chip as the 1000C, but the board is
-  rated for only 500mA continuous output and has no true load-sharing IC. The Pi Zero 2 W has
-  been measured drawing 300–500mA under sustained WiFi/CPU load with peaks to ~1.4A during boot —
-  not enough headroom for this project.
-- **PiJuice HAT** — full UPS with I2C battery monitoring, RTC wake-alarm, and hardware watchdog.
-  More capable but bigger, pricier, and more integration than needed here.
+low) or the battery is disconnected. Wiring `EN` to a spare GPIO and driving it low from
+`_shutdown()` would be a possible future enhancement, not currently implemented. See `ISSUES.md` [033].
 
 ## Assembly Notes
 

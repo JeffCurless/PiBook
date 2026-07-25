@@ -26,7 +26,7 @@ Add a module-level `dict` (or single-slot `(key, value)` pair) holding the most 
 ### [023] Splash and sleep images re-decoded and LANCZOS-resized on every render
 
 **Severity:** High — 200–600 ms of wasted image processing per HOME or SLEEP screen visit
-**Affects:** `src/display/renderer.py` (`render_home_screen()` line 476, `render_sleep_screen()` line 435)
+**Affects:** `src/display/renderer.py` (`render_home_screen()` line 481, `render_sleep_screen()` line 438)
 **Status:** Open
 
 **Description:**
@@ -54,7 +54,7 @@ Remove `"div"` from the `find_all` list and use it only as a fallback for elemen
 ### [028] render_image_page() promotes grayscale to RGB before LANCZOS resize — 3× extra work
 
 **Severity:** Low — unnecessary memory and CPU overhead for image-based books (CBZ, PDF)
-**Affects:** `src/display/renderer.py` (`render_image_page()` line 369)
+**Affects:** `src/display/renderer.py` (`render_image_page()` line 371)
 **Status:** Open
 
 **Description:**
@@ -70,7 +70,7 @@ scaled = page_image.convert("L").resize((new_w, new_h), Image.LANCZOS).convert("
 ### [029] _goto_library() reloads all books from DB on every navigation including back-from-reader
 
 **Severity:** Low — unnecessary SELECT * + row deserialization on every library open
-**Affects:** `src/ui/app.py` (`_goto_library()` line 253), `src/storage/library_db.py` (`list_books()`)
+**Affects:** `src/ui/app.py` (`_goto_library()` line 251), `src/storage/library_db.py` (`list_books()`)
 **Status:** Open
 
 **Description:**
@@ -107,6 +107,29 @@ buf        = bytes(img_thresh.convert("1", dither=Image.NONE).tobytes())
 - Evaluate super-sampling (render at 2× resolution, scale to 800×480 before threshold) for sharper sub-pixel accuracy.
 - Compare `LiberationSans` vs `LiberationSerif` at 18pt and 20pt — serif fonts often fare better on e-ink at reading sizes.
 - Ideal threshold likely lies between 160 (bolder) and 200 (thinner); 180 is a reasonable midpoint.
+
+---
+
+### [033] PowerBoost 1000C has no shutdown power cutoff — battery keeps trickling after halt
+
+**Severity:** Low — continued idle battery drain after shutdown, not a functional bug
+**Affects:** `src/ui/app.py` (`_shutdown()`); hardware wiring — PowerBoost 1000C `EN` pin
+**Status:** Open
+
+**Description:**
+The PowerBoost 1000C (see `docs/hardware_wiring.md`, `README.md` §2.4) has no built-in
+auto-detect-halt cutoff. After POWER long-press triggers `_shutdown()` and `sudo shutdown -h now`
+runs, the Pi enters its low-power halt state, but the PowerBoost's 5V output stays enabled — a
+small idle draw continues until the board is physically disabled (`EN` pulled low) or the battery
+is disconnected.
+
+**To investigate / next steps:**
+- Wire the PowerBoost 1000C's `EN` pin to a spare GPIO (hardware step).
+- Drive that GPIO low from `_shutdown()` in `src/ui/app.py`, after reading state is saved and the
+  shutdown sequence has progressed far enough that cutting power won't interrupt the halt (software
+  step) — likely needs a short delay after `sudo shutdown -h now` before pulling `EN` low.
+- Confirm the chosen GPIO doesn't conflict with existing button/display pin assignments in
+  `docs/hardware_wiring.md`.
 
 ---
 
@@ -316,17 +339,17 @@ After implementing pixel-accurate line measurement, changing font size triggered
 
 ---
 
-### [005] Inky GPIO conflict — "Woah there, some pins we need are in use" on boot
+### [005] Display driver GPIO conflict — GPIO8 chip-select claimed by the kernel on boot
 
 **Severity:** Critical — display hardware unusable
 **Affects:** `setup.sh`, `/boot/firmware/config.txt`
 **Status:** Fixed
 
 **Description:**
-On Pi OS Bookworm, the kernel SPI driver claims GPIO8 (SPI0 CS0) via the default `spi-dev` overlay. The Pimoroni `gpiodevice` library (used internally by `inky`) also tries to claim GPIO8, producing the error `Woah there, some pins we need are in use! Chip Select: (line 8, GPIO8) currently claimed by spi0 CS0`.
+On Pi OS Bookworm, the kernel SPI driver claims GPIO8 (SPI0 CS0) via the default `spi-dev` overlay. `adafruit_epd` needs to drive GPIO8 itself as a software-controlled chip-select pin via `digitalio`, and fails to initialize the display while the kernel still holds the pin.
 
 **Resolution:**
-- Added `dtoverlay=spi0-0cs` to `/boot/firmware/config.txt` in `setup.sh`. This overlay removes the kernel's chip-select GPIO claim for SPI0, freeing GPIO8 for the `inky` library to manage directly.
+- Added `dtoverlay=spi0-0cs` to `/boot/firmware/config.txt` in `setup.sh`. This overlay removes the kernel's chip-select GPIO claim for SPI0, freeing GPIO8 for `adafruit_epd` to manage directly.
 
 ---
 

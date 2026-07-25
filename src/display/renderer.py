@@ -42,7 +42,7 @@ _ALERT_PAD_X = 10   # horizontal padding after the left border
 _ALERT_BORDER_W = 4  # left colored border width
 
 # Alert type → (border/title RGB color, display label).
-# Colors chosen to map cleanly to the Inky Impression 7-color ACeP palette.
+# Colors are thresholded to black/white by inky_driver for the 1-bit UC8179 panel.
 _ALERT_STYLES: dict[str, tuple[tuple[int, int, int], str]] = {
     "NOTE":      ((30,  90, 210), "Note"),
     "TIP":       ((30, 150,  60), "Tip"),
@@ -531,7 +531,7 @@ def render_home_screen(
 
 _PREVIEW_HEADING = "PiBook"
 _PREVIEW_BODY = [
-    "A full-featured, open source eReader built on a Raspberry Pi Zero 2 W and a Pimoroni Inky Impression 7.3\u201d ePaper display. Designed as a community alternative to proprietary devices like the Kindle \u2014 hackable, extensible, and free.",
+    "A full-featured, open source eReader built on a Raspberry Pi Zero 2 W and an Adafruit 6396 7.5\u201d monochrome eInk display (UC8179). Designed as a community alternative to proprietary devices like the Kindle \u2014 hackable, extensible, and free.",
     "A comfortable font makes long reading sessions effortless. Choose the size and family that works best for your eyes.",
 ]
 FONT_SIZES = [16, 18, 20, 22, 24, 28]
