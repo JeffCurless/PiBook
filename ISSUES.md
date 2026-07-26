@@ -139,6 +139,38 @@ The switch itself still needs to be physically wired in on the hardware.
 
 ---
 
+### [035] Read-only root filesystem + separate data partition (design documented, optional)
+
+**Severity:** Low — mitigates a risk, doesn't fix a bug
+**Affects:** OS/provisioning only — `docs/readonly_os_setup.md` (new); no code changes
+**Status:** Open — documented and available as an optional setup path; not required, not yet applied to any deployed unit
+
+**Description:**
+[033]'s manual `EN`/`GND` power-cutoff switch means the Pi's root filesystem can, in principle, be
+cut mid-write if the switch is flipped before `_shutdown()`'s `sudo shutdown -h now` has actually
+finished halting the system. To remove that risk from the OS itself, `docs/readonly_os_setup.md`
+documents converting the root partition to read-only (via `raspi-config`'s `overlayroot`-based
+overlay) on a 128GB microSD card, with a second, always-writable ext4 partition holding `~/Books`,
+`~/.pibook` (library database, page cache, font prefs — reattached via symlinks, no code changes
+needed since `config.py`'s `Path.mkdir(parents=True, exist_ok=True)` is a no-op through an existing
+symlink), and NetworkManager's WiFi connection profiles (reattached via a real bind mount, since NM
+enforces strict directory/file permissions a bind mount preserves more naturally than a symlink).
+
+**Accepted residual risk:** the data partition's `/etc/fstab` entries use the `nofail` option
+specifically so that a failed mount (e.g. filesystem damage from the same kind of bad power cut
+this design is meant to reduce) degrades to an empty library and possibly-missing WiFi profiles
+rather than blocking boot of `NetworkManager`/`sshd` entirely — but recovering from that state
+still requires physically re-seating the card in a USB reader to run `fsck`. This is a deliberate
+trade-off (documented in `docs/readonly_os_setup.md`'s "Known, Accepted Trade-offs" and
+"Troubleshooting" sections), not an oversight: it only fully eliminates once the manual
+power-cutoff switch in [033] is used correctly (orderly shutdown completing before the flip), which
+is the same assumption the switch design already depends on.
+
+**Resolution:** N/A — this is a documented, optional setup procedure a user can choose to follow on
+their own hardware, not a code change. See `docs/readonly_os_setup.md` for the full runbook.
+
+---
+
 ---
 
 ## Closed
