@@ -45,6 +45,11 @@ sudo reboot
 
 PiBook starts automatically after reboot.
 
+**Optional — read-only OS:** if you want the OS partition to be read-only (protecting it from
+corruption if the physical power-cutoff switch is ever flipped mid-write) with book storage on a
+separate writable partition, see `docs/readonly_os_setup.md` instead of continuing below. It's an
+extension of this guide, not a replacement — it assumes you've completed steps 1–5 here first.
+
 ## 6. Find the Device IP
 
 From another machine on your network:
@@ -101,3 +106,7 @@ source .venv/bin/activate
 pip install -r requirements.txt -q
 sudo systemctl restart pibook
 ```
+
+If you've enabled the read-only overlay from `docs/readonly_os_setup.md`, updates only take effect
+if you disable the overlay first — see that doc's "Updating After Overlay Is Enabled" section
+before running the commands above.

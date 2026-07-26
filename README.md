@@ -41,6 +41,7 @@
     - 11.1 [Prerequisites](#111-prerequisites)
     - 11.2 [Installation Steps](#112-installation-steps)
     - 11.3 [What setup.sh Does](#113-what-setupsh-does)
+    - 11.4 [Read-Only OS (Optional)](#114-read-only-os-optional)
 12. [Development Without Hardware](#12-development-without-hardware)
 13. [Project Structure](#13-project-structure)
 14. [Dependencies](#14-dependencies)
@@ -929,6 +930,20 @@ sudo systemctl restart pibook     # Restart after code changes
 journalctl -u pibook -f           # Live log stream
 journalctl -u pibook -n 100       # Last 100 log lines
 ```
+
+### 11.4 Read-Only OS (Optional)
+
+For an appliance-style install where the OS partition is protected from corruption if the
+device's physical power-cutoff switch (§2.4, §9) is ever flipped mid-write, PiBook's root
+filesystem can be converted to read-only with book storage, the library database, page cache, and
+font preferences moved onto a separate, always-writable data partition on the same microSD card.
+NetworkManager's WiFi profiles are relocated the same way so the device keeps reconnecting
+automatically across reboots.
+
+This is an optional extension of the base install above, targeting a 128GB microSD card and a
+one-time repartitioning step done via a USB card reader on a second machine. See
+`docs/readonly_os_setup.md` for the full step-by-step procedure, including the trade-offs
+(updates require temporarily disabling the overlay; see `ISSUES.md` [035]).
 
 ---
 
