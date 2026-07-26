@@ -107,9 +107,13 @@ same time with no output interruption.
 
 **Behavioral note:** the PowerBoost 1000C has no auto-detect-halt cutoff. After a full shutdown
 (`sudo shutdown -h now`), the Pi's halt-state idle draw continues until the board is physically
-disabled (its `EN` pin pulled low) or the battery is disconnected. Wiring `EN` to a spare GPIO
-for a software-triggered full cutoff on shutdown is a possible future enhancement, not currently
-implemented.
+disabled (its `EN` pin pulled low) or the battery is disconnected. This can't be automated from a
+GPIO: once the Pi actually halts and loses power, any GPIO driving `EN` low goes high-impedance too,
+so the PowerBoost's internal pull-up re-enables the 5V output and the Pi reboots itself — a boot
+loop, not an off switch. PiBook instead wires a physical SPDT switch directly between `EN` and
+`GND` (independent of any GPIO): press-and-hold POWER to trigger the orderly software shutdown,
+then flip the switch once the Pi has halted to cut power completely with zero idle draw; flip it
+back to restart. See `docs/hardware_wiring.md` ("Power Cutoff Switch") and `ISSUES.md` [033].
 
 An `LBO` (low-battery output) pin is available for a simple low-battery indicator — it pulls low
 below ~3.2V and can be read directly from a spare GPIO, without needing an I2C battery-monitoring
@@ -794,10 +798,10 @@ PiBook has two levels of power management:
 - A sleep watchdog thread monitors inactivity and triggers sleep automatically after `sleep_timeout` seconds (**default: 300**; set to `0` in `settings.yaml` to disable auto-sleep)
 
 **Full shutdown** (POWER long press ≥ 3 seconds):
-- Reading position is saved
-- The configured `images.offscreen` image (default `images/poweroff.jpg`) is displayed, if set
-- Open file handles are closed
-- `sudo shutdown -h now` is called — the Pi halts cleanly; the PowerBoost 1000C does not auto-cut power on halt, so idle battery draw continues until the board is physically disabled or the battery is disconnected (see §2.4 and `ISSUES.md` [033])
+- Reading position is saved and open file handles are closed
+- The startup/home screen is rendered to the panel — the same image `_render_current_state()` shows for `State.HOME` — so the display already shows the right screen both while powered off and on the next boot
+- `sudo shutdown -h now` is called — the Pi halts cleanly via systemd's ordered service/mount teardown
+- Battery power itself is **not** cut automatically — the PowerBoost 1000C does not auto-cut power on halt, and a GPIO can't hold its `EN` pin low once the Pi has lost power (it would just reboot itself). Cutting power and restarting is a manual flip of the physical `EN`/`GND` switch described in §2.4 and `docs/hardware_wiring.md` (see `ISSUES.md` [033])
 
 **Auto-sleep watchdog** runs in a daemon thread, waking every 10 seconds to check `time.monotonic() - last_activity`. Any button press resets `last_activity`. The watchdog does not fire while already in `State.SLEEP`.
 
@@ -855,9 +859,8 @@ power:
   sleep_timeout: 300  # Auto-sleep after N seconds of inactivity (0 = disabled)
 
 images:
-  splash: images/pibook.jpg      # Home screen image (480×580 px recommended)
+  splash: images/pibook.jpg      # Home screen image (480×580 px recommended); also shown on shutdown
   sleep: images/sleeping.jpg     # Sleep screen image (scaled to fill display)
-  offscreen: images/poweroff.jpg # Displayed just before shutdown; leave blank to skip
 
 logging:
   debug: true         # Set false to reduce output to INFO only
@@ -954,6 +957,11 @@ python main.py
 | `p` | POWER (short) |
 | `x` | POWER (long) |
 
+`x` still exercises the full shutdown path (save state, close reader, paint the startup screen) but
+**does not actually run `sudo shutdown -h now`** unless a real UC8179 panel was detected —
+`inky_driver.is_mock()` gates it, specifically so testing on a development machine (including one
+that happens to be a Raspberry Pi itself) never powers it off for real. See `ISSUES.md` [034].
+
 The keyboard reader uses `tty.setraw()` for single-keypress input without Enter. Press `Ctrl+C` to exit.
 
 **Testing a format reader in isolation:**
@@ -996,10 +1004,9 @@ PiBook/
 │   ├── hardware_wiring.md          GPIO pinout, button wiring, assembly notes
 │   └── setup_guide.md              Step-by-step Pi OS and software setup
 │
-├── images/                         Display images (splash, sleep, poweroff)
-│   ├── pibook.jpg                  Home screen splash image (480×580 px ideal)
-│   ├── sleeping.jpg                Sleep screen image (scaled to fill display)
-│   └── poweroff.jpg                Shown just before shutdown (config: images.offscreen)
+├── images/                         Display images (splash, sleep)
+│   ├── pibook.jpg                  Home screen splash image (480×580 px ideal); also shown on shutdown
+│   └── sleeping.jpg                Sleep screen image (scaled to fill display)
 │
 ├── config/
 │   └── settings.yaml               User-editable configuration
@@ -1133,7 +1140,7 @@ Set `power.sleep_timeout: 0` in `config/settings.yaml`.
 
 **Current limitations:**
 
-- **Shutdown power cutoff.** The PowerBoost 1000C has no auto-detect-halt cutoff, so idle battery draw continues after `sudo shutdown -h now` until the board is physically disabled or the battery is disconnected. See `ISSUES.md` [033].
+- **Shutdown power cutoff is manual.** The PowerBoost 1000C has no auto-detect-halt cutoff, and a GPIO can't hold `EN` low once the Pi has actually lost power (it would just reboot itself). PiBook wires a physical `EN`/`GND` switch instead — flip it after the orderly shutdown completes to fully cut power, flip it back to restart. See §2.4, `docs/hardware_wiring.md`, and `ISSUES.md` [033].
 - **Temperature sensitivity.** UC8179 refresh times are rated at 25°C. In cold environments (below ~10°C) refreshes may take significantly longer.
 - **MOBI/AZW DRM.** Files purchased from Amazon with DRM enabled cannot be opened. Only DRM-free MOBI/AZW files are supported.
 - **Book loading time.** Opening a book at a font size/family combination it hasn't been read at before requires paginating the full text, which takes 5–10 seconds on a Zero 2 W. The display shows the previous screen during this time. (Struct cache misses re-parse; see `ISSUES.md` [022] for the disk-JSON-on-every-hit issue even on cache hits.)
@@ -1150,7 +1157,6 @@ Set `power.sleep_timeout: 0` in `config/settings.yaml`.
 - **Multiple font options** (allow choosing between bundled fonts)
 - **OPDS catalog server** (expose the library as a standard OPDS feed for Calibre and other clients)
 - **Further fast-refresh optimization** — DTM2 skip (~130ms) or LUT T1 shortening (~250ms, contrast risk); see `ISSUES.md` [032]
-- **Shutdown power cutoff** — wire the PowerBoost 1000C's `EN` pin to a spare GPIO and drive it low from `_shutdown()`; see `ISSUES.md` [033]
 
 ---
 

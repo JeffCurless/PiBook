@@ -80,7 +80,7 @@ to the Pi via jumper wires (not a direct GPIO-header HAT).
 | `5V`   | RPi 5V (Pin 2 or 4) |
 | `GND`  | RPi GND (Pin 6, or any other GND pin) |
 | `BAT`  | Single-cell (3.7V nominal) LiPo battery, via the onboard JST-PH connector |
-| `EN`   | Optional — pull to GND to disable output; leave unconnected for always-on |
+| `EN`   | Wire a SPDT switch in series between `EN` and `GND` (see "Power Cutoff Switch" below) — leave unconnected for always-on |
 | `LBO`  | Optional — wire to a spare GPIO for a low-battery signal (open-drain, pulls low below ~3.2V) |
 
 **Charging:** connect a micro-USB cable to the PowerBoost 1000C's own micro-USB jack — this is
@@ -107,8 +107,30 @@ batteries below ~1500mAh risk missing the 4-hour floor under conservative draw.
 **Behavioral note:** the PowerBoost 1000C has no built-in auto-detect-halt cutoff. After
 `sudo shutdown -h now`, the Pi enters its low-power halt state, but the PowerBoost's 5V output
 stays enabled — a small idle draw continues until the board is physically disabled (`EN` pulled
-low) or the battery is disconnected. Wiring `EN` to a spare GPIO and driving it low from
-`_shutdown()` would be a possible future enhancement, not currently implemented. See `ISSUES.md` [033].
+low) or the battery is disconnected. This is why the power cutoff switch below is wired directly
+into `EN`/`GND` rather than being driven from a GPIO.
+
+### Power Cutoff Switch
+
+A GPIO **cannot** hold `EN` low on its own: `EN` floats enabled by default, and the moment the Pi
+actually halts and loses power, its GPIO output stage goes high-impedance — it stops pulling `EN`
+low, the PowerBoost's internal pull-up wins, 5V comes back, and the Pi immediately reboots itself.
+A software-only cutoff is therefore a boot loop, not an off switch; holding `EN` low in a way that
+survives the Pi losing power needs something that isn't powered by the Pi at all.
+
+The simple fix is a physical **SPDT toggle/slide switch wired in series between `EN` and `GND`**,
+independent of any GPIO:
+
+- **To power off:** press and hold the POWER button (≥ 3s) to trigger PiBook's orderly shutdown —
+  it saves reading state, closes the book, paints the startup screen to the panel, and runs
+  `sudo shutdown -h now`. Once the Pi has halted (a few seconds), flip the switch to pull `EN` to
+  `GND`, cutting the PowerBoost's 5V output entirely. Zero idle battery draw while off.
+- **To restart:** flip the switch back. `EN` floats enabled again, the PowerBoost's 5V output
+  comes up, and the Pi boots fresh — `pibook.service` starts automatically and renders the same
+  startup screen that was already on the panel.
+
+This needs no extra components beyond the switch itself, and carries no boot-loop risk since
+nothing but the mechanical switch position ever holds `EN` low. See `ISSUES.md` [033].
 
 ## Assembly Notes
 
@@ -118,6 +140,7 @@ low) or the battery is disconnected. Wiring `EN` to a spare GPIO and driving it 
 4. Connect 24-pin FPC cable from breakout to Adafruit 6396 display panel.
 5. Connect button wires directly to RPi GPIO pins per the Button Wiring table above.
 6. Wire the PowerBoost 1000C to the Pi's 5V/GND header pins, connect the battery to its JST
-   connector, and attach a charging cable to its micro-USB jack.
+   connector, attach a charging cable to its micro-USB jack, and wire the power cutoff switch
+   between `EN` and `GND` per the Power Cutoff Switch section above.
 7. Run `setup.sh`.
 8. Reboot — PiBook starts automatically.

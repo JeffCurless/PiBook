@@ -50,7 +50,6 @@ power:
 images:
   splash: "images/pibook.jpg"       # Displayed on startup/home screen (relative to project root, or absolute path)
   sleep: "images/sleeping.jpg"      # Displayed when the device sleeps (relative to project root, or absolute path)
-  offscreen: "images/poweroff.jpg"  # Displayed just before shutdown; leave blank to keep current display as-is
 
 logging:
   debug: true                       # DEBUG enabled: button timing, display timing, and GPIO events are logged
