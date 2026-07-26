@@ -160,12 +160,12 @@ PiBook is a single Python application composed of six subsystems that communicat
      ├── ┌──────────────────────────────────────────┐
      │   │            display/                      │
      │   │  inky_driver.py  ←──→  renderer.py       │
-     │   │  (hardware I/O)         (PIL composition) │
+     │   │  (hardware I/O)        (PIL composition) │
      │   └──────────────────────────────────────────┘
      │
      └── ┌──────────────────────────────────────────┐
          │             formats/                     │
-         │  EPUBReader  PyMuPDFReader  TXTReader     │
+         │  EPUBReader  PyMuPDFReader  TXTReader    │
          │  RTFReader   MDReader                    │
          │  (+ factory __init__.py)                 │
          └──────────────────────────────────────────┘
@@ -260,7 +260,7 @@ App._render_current_state()        (selects the right renderer function)
       │                                                        │
       │         miss                                           │
       ▼                                                        │
-page_cache.get()                   (disk PNG cache — ~3ms decode)
+page_cache.get()                 (disk PNG cache — ~3ms decode)|
       │        │ hit → inky_driver.pack_image()                │
       │        │        (rotate + threshold + pack, cached)    │
       │        └───────────────────────────────────────────────┤
@@ -274,7 +274,8 @@ renderer.render_text_page()        (compose 480×800 PIL Image) │
       │                                                        │
       ▼                                                        │
 page_cache.put()                   (save PNG to disk)          │
-   + pack_image() → page_cache.put_packed()  (populate memory layer)
+   + pack_image() → page_cache.put_packed()                    |
+      |                   (populate memory layer)              |
       │                                                        │
       └──────────────── packed buffer ◄────────────────────────┘
                              │
@@ -598,7 +599,7 @@ Accessed by selecting the Font item in Settings. Changes are applied when the us
 │  PiBook                                                      │  ← heading (bold, larger)
 │                                                              │
 │  A full-featured, open source eReader built on a Raspberry   │
-│  Pi Zero 2 W and an Adafruit 6396 7.5" monochrome eInk      │
+│  Pi Zero 2 W and an Adafruit 6396 7.5" monochrome eInk       │
 │  display. Designed as a community alternative to             │
 │  proprietary devices like the Kindle — hackable,             │
 │  extensible, and free.                                       │
@@ -625,7 +626,7 @@ Accessed by selecting the WiFi item in Settings. Two modes:
 │  to change networks.                                         │
 │                                                              │
 │  ┌────────────────────┐                                      │
-│  │   [QR code image]  │  ← 256×256 QR code                  │
+│  │   [QR code image]  │  ← 256×256 QR code                   │
 │  └────────────────────┘                                      │
 │                                                              │
 │  BACK → return to Settings                                   │
@@ -646,7 +647,7 @@ Accessed by selecting the WiFi item in Settings. Two modes:
 │  2. Visit: http://10.42.0.1:8080/wifi                        │
 │                                                              │
 │  ┌────────────────────┐                                      │
-│  │   [QR code image]  │  ← QR code for http://10.42.0.1:... │
+│  │   [QR code image]  │  ← QR code for http://10.42.0.1:...  │
 │  └────────────────────┘                                      │
 │                                                              │
 │  SELECT → stop hotspot                                       │
