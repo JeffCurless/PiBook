@@ -35,8 +35,6 @@ This will:
 - Enable SPI for the display
 - Create a Python virtual environment
 - Install all Python packages
-- Create the USB mass storage image
-- Configure USB gadget mode
 - Install and enable the systemd service
 
 ## 5. Reboot
@@ -78,11 +76,6 @@ Open a browser to `http://pibook.local:8080` and upload an EPUB or PDF.
 - Check WiFi connection: `ip addr show wlan0`
 - Check the service is running: `systemctl status pibook`
 - Try accessing via IP directly: `http://<ip>:8080`
-
-### USB mass storage not working
-- Ensure you're using the **OTG USB port** (labeled "USB"), not the power port.
-- Use a data-capable USB cable (not charge-only).
-- Verify `/data/pibook.img` exists and `dtoverlay=dwc2` is in `/boot/firmware/config.txt` (or `/boot/config.txt` on older Pi OS releases).
 
 ## Manual Operation
 

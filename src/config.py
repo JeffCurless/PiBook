@@ -161,7 +161,6 @@ CACHE_DIR = Path(os.path.expanduser(get("storage", "cache_dir", "~/.pibook/cache
 DB_PATH = Path(os.path.expanduser(get("storage", "db_path", "~/.pibook/library.db")))
 
 WEB_PORT = get("transfer", "web_port", 8080)
-USB_IMAGE = get("transfer", "usb_image", "/data/pibook.img")
 
 BTN_PREV = get("buttons", "prev", 5)
 BTN_NEXT = get("buttons", "next", 6)
