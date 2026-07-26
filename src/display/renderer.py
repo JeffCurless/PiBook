@@ -455,7 +455,6 @@ def render_sleep_screen() -> Image.Image:
 def render_home_screen(
     recent_title: str = "",
     web_ip: str = "",
-    usb_mode: bool = False,
     version: str = "",
 ) -> Image.Image:
     """Render the home/splash screen.
@@ -510,15 +509,11 @@ def render_home_screen(
     y += 20
     draw.text((16, y), "BACK    →  Settings", font=hint_font, fill=BLACK)
 
-    # WiFi / USB info — right-aligned in the bottom strip
+    # WiFi info — right-aligned in the bottom strip
     if web_ip:
         wifi_text = f"http://{web_ip}:{config.WEB_PORT}"
         tw = hint_font.getlength(wifi_text)
         draw.text((W - tw - 12, sep_y + 10), wifi_text, font=hint_font, fill=BLACK)
-    if usb_mode:
-        usb_text = "USB: active"
-        tw = hint_font.getlength(usb_text)
-        draw.text((W - tw - 12, sep_y + 30), usb_text, font=hint_font, fill=BLACK)
 
     if version:
         ver_font = _load_font(12, "sans")

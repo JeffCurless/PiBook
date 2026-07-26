@@ -63,7 +63,6 @@ class App:
         self._settings_cursor = 0
         self._font_size: int = config.get("reader", "font_size", 20)
         self._font_family: str = config.get("reader", "font_family", "serif")
-        self._usb_mode = False
 
         # Font preview state (independent of applied settings until confirmed)
         self._preview_font_size: int = self._font_size
@@ -436,17 +435,6 @@ class App:
 
     def _get_settings_items(self) -> list[dict]:
         """Build and return the settings menu item list with current state labels and action callbacks."""
-        def toggle_usb():
-            """Toggle USB mass storage on/off; imports any new books after disabling."""
-            from transfer import usb_gadget
-            self._usb_mode = not self._usb_mode
-            if self._usb_mode:
-                usb_gadget.enable()
-            else:
-                usb_gadget.disable()          # includes import_books() internally
-                library_db.scan_books()
-            self._refresh_display()
-
         def rescan():
             """Rescan the books directory for new or changed files and refresh the settings display."""
             library_db.scan_books()
@@ -454,7 +442,6 @@ class App:
 
         return [
             {"title": f"Font: {self._font_size}pt \u2022 {self._font_family.title()}", "subtitle": "SELECT to preview/change", "action": self._goto_font_preview},
-            {"title": f"USB Mode: {'ON' if self._usb_mode else 'OFF'}", "subtitle": "SELECT to toggle", "action": toggle_usb},
             {"title": f"WiFi: {self._web_ip if self._web_ip not in ('', '127.0.0.1') else 'Not connected'}", "subtitle": "SELECT to configure", "action": self._goto_wifi_setup},
             {"title": "Rescan Library", "subtitle": "Find new books", "action": rescan},
         ]
@@ -525,7 +512,6 @@ class App:
             return renderer.render_home_screen(
                 recent_title=title,
                 web_ip=self._web_ip,
-                usb_mode=self._usb_mode,
                 version=config.VERSION,
             )
 
@@ -535,7 +521,7 @@ class App:
                 for b in self._books
             ]
             if not items:
-                items = [{"title": "No books found", "subtitle": "Add books via WiFi or USB"}]
+                items = [{"title": "No books found", "subtitle": "Add books via WiFi"}]
             # Calculate visible window around cursor
             visible = self._visible_items(items, self._lib_cursor)
             return renderer.render_list_screen(

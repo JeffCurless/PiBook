@@ -81,7 +81,6 @@ def test_renderer_home():
         img = renderer.render_home_screen(
             recent_title="The Great Gatsby",
             web_ip="192.168.1.100",
-            usb_mode=False,
         )
         assert img.size == (480, 800), f"Expected 480x800, got {img.size}"
         out = "/tmp/pibook_test_home.png"

@@ -35,8 +35,6 @@
    - 7.2 [Library Scanning](#72-library-scanning)
    - 7.3 [Reading Position Persistence](#73-reading-position-persistence)
 8. [File Transfer](#8-file-transfer)
-   - 8.1 [WiFi Web UI](#81-wifi-web-ui)
-   - 8.2 [USB Mass Storage](#82-usb-mass-storage)
 9. [Power Management](#9-power-management)
 10. [Configuration Reference](#10-configuration-reference)
 11. [Setup and Installation](#11-setup-and-installation)
@@ -77,9 +75,8 @@ The Raspberry Pi Pico is a microcontroller with 264 KB of RAM and a MicroPython 
 - Run a full Linux OS
 - Parse EPUB, PDF, or MOBI files (which require megabytes of RAM and complex libraries)
 - Run a WiFi web server
-- Execute USB gadget mode via the Linux kernel
 
-The Raspberry Pi Zero 2 W runs a full 64-bit ARM Linux OS with 512 MB of RAM, built-in 802.11n WiFi, and a USB OTG port. It is the minimum viable platform for a feature-complete eReader.
+The Raspberry Pi Zero 2 W runs a full 64-bit ARM Linux OS with 512 MB of RAM and built-in 802.11n WiFi. It is the minimum viable platform for a feature-complete eReader.
 
 ### 2.2 Bill of Materials
 
@@ -152,8 +149,8 @@ PiBook is a single Python application composed of six subsystems that communicat
   ┌─────────┐ ┌─────────┐ ┌──────────────┐ ┌──────────────┐
   │  ui/    │ │ input/  │ │  transfer/   │ │   storage/   │
   │  app.py │ │buttons  │ │  web_server  │ │  library_db  │
-  │(state   │ │(gpiozero│ │  usb_gadget  │ │  page_cache  │
-  │machine) │ │/keyboard│ │  wifi_manager│ │              │
+  │(state   │ │(gpiozero│ │  wifi_manager│ │  page_cache  │
+  │machine) │ │/keyboard│ │              │ │              │
   └──┬──────┘ └─────────┘ └──────────────┘ └──────────────┘
      │
      ├── ┌──────────────────────────────────────────┐
@@ -200,7 +197,6 @@ src/
 │
 ├── transfer/
 │   ├── web_server.py       Flask web UI for WiFi book transfer
-│   ├── usb_gadget.py       USB mass storage gadget management
 │   └── wifi_manager.py     NetworkManager wrapper for WiFi and hotspot control
 │
 └── ui/
@@ -473,7 +469,7 @@ Each state owns a slice of the App's instance state:
 |-------|----------------|
 | LIBRARY | `_books` (list), `_lib_cursor` (int) |
 | READER | `_reader`, `_meta`, `_page_index`, `_total_pages`, `_current_book_id` |
-| SETTINGS | `_settings_cursor`, `_font_size`, `_font_family`, `_usb_mode`, `_web_ip` |
+| SETTINGS | `_settings_cursor`, `_font_size`, `_font_family`, `_web_ip` |
 | FONT_PREVIEW | `_preview_font_size`, `_preview_font_family` |
 | WIFI_SETUP | `_wifi_mode`, `_wifi_ssid`, `_wifi_ip`, `_wifi_password` |
 | SLEEP | `_prev_state` (to restore on wake) |
@@ -519,7 +515,6 @@ All images (except book thumbnails) are stored in the `images/` directory at the
 | "SELECT → Library" | Always |
 | "BACK → Settings" | Always |
 | WiFi URL (right-aligned) | When device has a non-loopback network address |
-| "USB: active" (right-aligned) | When USB mass storage mode is on |
 
 **Library Screen**
 
@@ -579,9 +574,6 @@ Up to 8 items are shown at a time. A sliding window keeps the selected item visi
 │ │ Font: 18pt • Serif                                       │ │
 │ │ SELECT to preview/change                                 │ │
 │ └──────────────────────────────────────────────────────────┘ │
-│   USB Mode: OFF                                              │
-│   SELECT to toggle                                           │
-│                                                              │
 │   WiFi: 10.0.0.5                                             │
 │   SELECT to configure                                        │
 │                                                              │
@@ -734,7 +726,7 @@ Scanning is triggered at three points:
 2. After a file is uploaded via the web UI
 3. When "Rescan Library" is selected in Settings
 
-**Performance:** On first run after setup all books are parsed once (populating `file_sig`). Subsequent startups — including after adding books via USB — complete in under 1 second for any library size, since only new or changed files are parsed.
+**Performance:** On first run after setup all books are parsed once (populating `file_sig`). Subsequent startups complete in under 1 second for any library size, since only new or changed files are parsed.
 
 ### 7.3 Reading Position Persistence
 
@@ -750,8 +742,6 @@ On book open, `get_reading_state(book_id)` returns `page_index`, `font_size`, an
 ---
 
 ## 8. File Transfer
-
-### 8.1 WiFi Web UI
 
 `src/transfer/web_server.py` runs a Flask application in a background daemon thread on port 8080. It starts automatically with the application and requires no user configuration beyond being connected to WiFi.
 
@@ -790,23 +780,6 @@ The HTML pages are rendered from inline template strings (no external template f
 **Upload size limit:** Flask `MAX_CONTENT_LENGTH` is set to 256 MB, sufficient for any practical ebook file.
 
 **File name collision handling:** If a file with the same name already exists in `~/Books/`, the uploader appends `_1`, `_2`, etc. to the stem before saving.
-
-### 8.2 USB Mass Storage
-
-USB mass storage mode makes the Pi appear as a USB flash drive when connected to a host PC via the OTG USB port.
-
-**How it works:**
-
-1. `setup.sh` creates a 4 GB sparse FAT32 image file at `/data/pibook.img`
-2. `setup.sh` adds `dtoverlay=dwc2` to `/boot/firmware/config.txt` and `dwc2` to `/etc/modules` to enable the OTG controller
-3. When the user enables USB mode from Settings, `usb_gadget.enable()` runs `sudo modprobe g_mass_storage file=/data/pibook.img stall=0 ro=0`
-4. The host PC sees a new removable drive named **PIBOOK**
-5. The user copies ebook files onto the drive and safely ejects it
-6. The user toggles USB mode **OFF** in Settings — `disable()` unloads the kernel module (releasing the exclusive file lock on the image), then `import_books()` loop-mounts the image read-only, copies any new supported files into `~/Books/`, and unmounts. The library is rescanned automatically — new books appear immediately with no further action required.
-
-**Important:** Do not use the USB cable connected to the PWR IN port for OTG. Only the port labeled **USB** supports OTG mode. Use a data-capable cable — charge-only cables will not work.
-
-The `stall=0` parameter prevents USB protocol stalls that confuse some host operating systems. `ro=0` enables read-write access so the host can write files to the image.
 
 ---
 
@@ -877,8 +850,6 @@ storage:
 
 transfer:
   web_port: 8080                  # Flask web server port
-  usb_image: /data/pibook.img     # USB mass storage image file path
-  # USB image size is fixed at 4 GB by setup.sh and is not runtime-configurable
 
 power:
   sleep_timeout: 300  # Auto-sleep after N seconds of inactivity (0 = disabled)
@@ -934,17 +905,16 @@ PiBook starts automatically after reboot. The web UI is available at `http://pib
 
 ### 11.3 What setup.sh Does
 
-`setup.sh` runs the following 9 steps in order:
+`setup.sh` runs the following 8 steps in order:
 
-1. **System packages** — installs `python3-pip`, `python3-venv`, `python3-dev`, `libopenjp2-7`, `libopenblas-dev`, `fonts-liberation`, `dosfstools`, `swig`, `liblgpio-dev` via `apt`
+1. **System packages** — installs `python3-pip`, `python3-venv`, `python3-dev`, `libopenjp2-7`, `libopenblas-dev`, `fonts-liberation`, `swig`, `liblgpio-dev` via `apt`
 2. **Enable SPI and I2C** — runs `raspi-config nonint do_spi 0` and `do_i2c 0` (SPI required for UC8179 display; I2C available on the Bonnet STEMMA QT port)
 3. **Python venv** — creates `.venv/` at the project root and upgrades pip
 4. **Python packages** — installs all packages from `requirements.txt`
 5. **Books directory** — creates `~/Books/`
-6. **Boot config and kernel modules** — appends five overlays/settings to `/boot/firmware/config.txt` (falls back to `/boot/config.txt` if the Bookworm path doesn't exist): `dtoverlay=dwc2` (USB OTG), `dtoverlay=spi0-0cs` (releases GPIO8/SPI CE0 from hardware control so `adafruit_epd` can manage it), `dtoverlay=disable-bt` (frees the mini-UART), `hdmi_blanking=2`, and `camera_auto_detect=0`; adds `dwc2` and `g_mass_storage` to `/etc/modules`
-7. **USB image** — creates `/data/pibook.img` (4 GB, FAT32, labeled PIBOOK) using `dd` + `mkdosfs`
-8. **Systemd services** — writes two units with correct paths for the current user and enables both: `/etc/systemd/system/pibook-power.service` (runs `scripts/power_save.sh` at boot — HDMI off, Bluetooth off, CPU governor set to `powersave`, activity LED off) and `/etc/systemd/system/pibook.service` (the main application, `After=... pibook-power.service`)
-9. **Sudo permissions** — writes `/etc/sudoers.d/pibook` allowing passwordless `shutdown`, `modprobe`, `rmmod`, `mount`, `umount`, and `nmcli` for the current user
+6. **Boot config overlays** — appends four overlays/settings to `/boot/firmware/config.txt` (falls back to `/boot/config.txt` if the Bookworm path doesn't exist): `dtoverlay=spi0-0cs` (releases GPIO8/SPI CE0 from hardware control so `adafruit_epd` can manage it), `dtoverlay=disable-bt` (frees the mini-UART), `hdmi_blanking=2`, and `camera_auto_detect=0`
+7. **Systemd services** — writes two units with correct paths for the current user and enables both: `/etc/systemd/system/pibook-power.service` (runs `scripts/power_save.sh` at boot — HDMI off, Bluetooth off, CPU governor set to `powersave`, activity LED off) and `/etc/systemd/system/pibook.service` (the main application, `After=... pibook-power.service`)
+8. **Sudo permissions** — writes `/etc/sudoers.d/pibook` allowing passwordless `shutdown` and `nmcli` for the current user
 
 **Service management:**
 
@@ -1081,7 +1051,6 @@ PiBook/
     ├── transfer/
     │   ├── __init__.py
     │   ├── web_server.py           Flask web UI on port 8080
-    │   ├── usb_gadget.py           g_mass_storage enable/disable
     │   └── wifi_manager.py         NetworkManager wrapper (nmcli)
     │
     └── ui/
@@ -1125,7 +1094,7 @@ The modular architecture is designed to make common extensions straightforward.
 2. Implement `load()`, `page_count()`, and `get_page()`
 3. Add the file extension mapping to `_FORMAT_MAP` in `src/formats/__init__.py`
 
-That's it — the factory, library scanner, web uploader, and USB importer all use `SUPPORTED_EXTENSIONS` automatically.
+That's it — the factory, library scanner, and web uploader all use `SUPPORTED_EXTENSIONS` automatically.
 
 **Adding a new UI screen:**
 

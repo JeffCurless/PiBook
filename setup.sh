@@ -8,45 +8,42 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VENV="$SCRIPT_DIR/.venv"
 SERVICE_SRC="$SCRIPT_DIR/systemd/pibook.service"
 SERVICE_DEST="/etc/systemd/system/pibook.service"
-USB_IMAGE="/data/pibook.img"
-USB_SIZE_GB=4
 BOOKS_DIR="$HOME/Books"
 
 echo "=== PiBook Setup ==="
 
 # 1. System packages
-echo "[1/9] Installing system packages..."
+echo "[1/8] Installing system packages..."
 sudo apt-get update -qq
 sudo apt-get install -y \
     python3-pip python3-venv python3-dev \
     libopenjp2-7 libopenblas-dev \
     fonts-liberation \
-    dosfstools \
     swig \
     liblgpio-dev \
     --no-install-recommends
 
 # 2. Enable SPI (required for e-ink display) and I2C (for bonnet STEMMA QT port)
-echo "[2/9] Enabling SPI and I2C..."
+echo "[2/8] Enabling SPI and I2C..."
 sudo raspi-config nonint do_spi 0 || echo "raspi-config not available (non-Pi system?)"
 sudo raspi-config nonint do_i2c 0 || echo "raspi-config not available (non-Pi system?)"
 
 # 3. Python virtual environment
-echo "[3/9] Creating Python virtual environment..."
+echo "[3/8] Creating Python virtual environment..."
 python3 -m venv "$VENV"
 source "$VENV/bin/activate"
 
 # 4. Python dependencies
-echo "[4/9] Installing Python packages..."
+echo "[4/8] Installing Python packages..."
 pip install --upgrade pip -q
 pip install -r "$SCRIPT_DIR/requirements.txt" -q
 
 # 5. Create books directory
-echo "[5/9] Creating Books directory at $BOOKS_DIR..."
+echo "[5/8] Creating Books directory at $BOOKS_DIR..."
 mkdir -p "$BOOKS_DIR"
 
-# 6. USB gadget kernel modules
-echo "[6/9] Configuring USB gadget mode..."
+# 6. Boot config overlays
+echo "[6/8] Configuring boot overlays..."
 # Pi OS Bookworm uses /boot/firmware/config.txt; older releases use /boot/config.txt
 if [ -f "/boot/firmware/config.txt" ]; then
     BOOT_CONFIG="/boot/firmware/config.txt"
@@ -57,9 +54,6 @@ else
 fi
 
 if [ -n "$BOOT_CONFIG" ]; then
-    if ! grep -q "dtoverlay=dwc2" "$BOOT_CONFIG"; then
-        echo "dtoverlay=dwc2" | sudo tee -a "$BOOT_CONFIG"
-    fi
     # Release SPI0 CE0 (GPIO8) from hardware control so adafruit_epd can
     # drive it as a software chip-select via digitalio.
     if ! grep -q "dtoverlay=spi0-0cs" "$BOOT_CONFIG"; then
@@ -81,31 +75,13 @@ else
     echo "  Warning: boot config.txt not found. Skipping boot overlays."
 fi
 
-MODULES_FILE="/etc/modules"
-for mod in dwc2 g_mass_storage; do
-    if ! grep -q "^$mod" "$MODULES_FILE"; then
-        echo "$mod" | sudo tee -a "$MODULES_FILE"
-    fi
-done
-
-# 7. Create USB image file (FAT32, for mass storage gadget)
-echo "[7/9] Creating USB storage image ($USB_SIZE_GB GB)..."
-sudo mkdir -p "$(dirname "$USB_IMAGE")"
-if [ ! -f "$USB_IMAGE" ]; then
-    sudo dd if=/dev/zero of="$USB_IMAGE" bs=1M count=$((USB_SIZE_GB * 1024)) status=progress
-    sudo mkdosfs -F 32 -n PIBOOK "$USB_IMAGE"
-    echo "  USB image created: $USB_IMAGE"
-else
-    echo "  USB image already exists: $USB_IMAGE"
-fi
-
-# 8. Systemd services
-echo "[8/9] Installing systemd services..."
+# 7. Systemd services
+echo "[7/8] Installing systemd services..."
 # Update the ExecStart path in the service file to match current install location
 PYTHON_BIN="$VENV/bin/python"
 MAIN_SCRIPT="$SCRIPT_DIR/src/main.py"
 
-# 8a. Power-saving service (runs as root before pibook starts)
+# 7a. Power-saving service (runs as root before pibook starts)
 POWER_SERVICE_DEST="/etc/systemd/system/pibook-power.service"
 POWER_SCRIPT="$SCRIPT_DIR/scripts/power_save.sh"
 chmod +x "$POWER_SCRIPT"
@@ -128,7 +104,7 @@ EOF
 
 echo "  Power-saving service installed."
 
-# 8b. Main PiBook service
+# 7b. Main PiBook service
 sudo tee "$SERVICE_DEST" > /dev/null <<EOF
 [Unit]
 Description=PiBook eReader
@@ -149,12 +125,12 @@ sudo systemctl daemon-reload
 sudo systemctl enable pibook-power.service pibook.service
 echo "  Services installed and enabled."
 
-# 9. sudoers for shutdown/modprobe/nmcli without password
-echo "[9/9] Configuring sudo permissions..."
+# 8. sudoers for shutdown/nmcli without password
+echo "[8/8] Configuring sudo permissions..."
 SUDOERS_FILE="/etc/sudoers.d/pibook"
 sudo tee "$SUDOERS_FILE" > /dev/null <<EOF
-# PiBook: allow shutdown, USB gadget control, and WiFi configuration without password
-$USER ALL=(ALL) NOPASSWD: /sbin/shutdown, /sbin/modprobe, /sbin/rmmod, /bin/mount, /bin/umount, /usr/bin/mount, /usr/bin/umount, /usr/bin/nmcli
+# PiBook: allow shutdown and WiFi configuration without password
+$USER ALL=(ALL) NOPASSWD: /sbin/shutdown, /usr/bin/nmcli
 EOF
 sudo chmod 440 "$SUDOERS_FILE"
 

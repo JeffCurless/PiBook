@@ -43,8 +43,6 @@ storage:
 
 transfer:
   web_port: 8080
-  usb_image: "/data/pibook.img"
-  # Note: USB image size is set once by setup.sh (hardcoded to 4 GB) and is not runtime-configurable
 
 power:
   sleep_timeout: 300                # Seconds of inactivity before sleep (0 = never/disabled)
