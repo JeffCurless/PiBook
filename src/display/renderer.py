@@ -471,7 +471,7 @@ def render_home_screen(
     draw = ImageDraw.Draw(canvas)
 
     sub_font = _load_font(18, "sans")
-    hint_font = _load_font(14, "sans")
+    hint_font = _load_font(16, "sans")
 
     # ── Splash image ─────────────────────────────────────────────────────────
     splash_path = config.resolve_image_path("splash")
