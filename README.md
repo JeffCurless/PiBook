@@ -101,12 +101,11 @@ All pin assignments are overridable via `config/settings.yaml`.
 
 ### 2.4 Power System
 
-The **Pimoroni LiPo SHIM** sits between the Pi and the HAT stack (or solders directly to the GPIO header). It uses a TPS61232 boost converter running at ~96% efficiency to step a 3.7V LiPo cell up to the 5V the Pi requires.
+The **Adafruit PowerBoost 1000C** sits between the battery and the Pi's 5V rail. It uses a TPS61090 synchronous boost converter (up to 1A output) to step a 3.7V LiPo cell up to the 5V the Pi requires, and includes an on-board LiPo charging circuit (micro-USB input) with load-sharing, so the Pi can run from USB power while the battery charges simultaneously.
 
-**Important limitation:** The LiPo SHIM does not include a charging circuit. The battery must be charged with an external TP4056-based module or removed and charged separately.
+The board also breaks out an `EN` pin (pull low to disable the 5V output) and an `LBO` (Low Battery Output, active-low, open-drain) pin, either of which could optionally be wired to a Pi GPIO — neither is currently read or driven by any software.
 
-For a more complete power solution, the **PiJuice HAT** from Pi Supply is a direct alternative that adds:
-- On-board charging via USB
+For a solution with I2C battery-level telemetry and wake-on-alarm, the **PiJuice HAT** from Pi Supply is a direct alternative that adds:
 - Battery level monitoring via I2C Python API
 - Configurable wake-on-alarm (scheduled power-on)
 - Hardware watchdog and auto-shutdown on low battery
@@ -144,7 +143,7 @@ PiBook is a single Python application composed of six subsystems that communicat
      │
      ├── ┌──────────────────────────────────────────┐
      │   │            display/                      │
-     │   │  inky_driver.py  ←──→  renderer.py       │
+     │   │  uc8179_driver.py  ←──→  renderer.py       │
      │   │  (hardware I/O)         (PIL composition) │
      │   └──────────────────────────────────────────┘
      │
@@ -164,7 +163,7 @@ src/
 ├── config.py               Settings loader and constant exports
 │
 ├── display/
-│   ├── inky_driver.py      UC8179 eInk display driver (mock-safe)
+│   ├── uc8179_driver.py      UC8179 eInk display driver (mock-safe)
 │   └── renderer.py         Pure PIL rendering functions (no hardware dep.)
 │
 ├── formats/
@@ -178,7 +177,8 @@ src/
 │
 ├── storage/
 │   ├── library_db.py       SQLite-backed book library and reading state
-│   └── page_cache.py       Disk-backed rendered page cache
+│   ├── page_cache.py       Disk-backed rendered page cache
+│   └── struct_cache.py     Disk-backed parsed/paginated book structure cache
 │
 ├── input/
 │   └── buttons.py          GPIO button handler (gpiozero) with keyboard mock
@@ -189,7 +189,9 @@ src/
 │   └── wifi_manager.py     NetworkManager wrapper for WiFi and hotspot control
 │
 └── ui/
-    └── app.py              Main application state machine (App class)
+    ├── app.py              Main application state machine (App class)
+    └── screens/
+        └── __init__.py     Empty — reserved, not yet used
 ```
 
 **Import convention:** `src/` is added to `sys.path` by `main.py`, so all imports are flat (e.g., `import config`, `from display import renderer`). Sub-packages use relative imports internally.
@@ -201,14 +203,14 @@ PiBook runs four concurrent threads plus the main thread:
 | Thread | Name | Responsibility |
 |--------|------|---------------|
 | Main | `MainThread` | Blocks on `threading.Event().wait()` after startup |
-| Display worker | `display` | Dequeues prepared images and drives the UC8179 hardware (~3s per full refresh) |
+| Display worker | `display` | Dequeues prepared images and drives the UC8179 hardware (~6.4s full / ~3.7s fast / ~1s partial refresh) |
 | Web server | `web-server` | Flask development server on port 8080 |
 | Sleep watchdog | `sleep-watchdog` | Polls for inactivity, triggers auto-sleep |
 | GPIO (gpiozero) | internal | gpiozero manages its own event threads per button |
 
-All button callbacks acquire `App._lock` (a `threading.Lock`) before modifying application state or triggering a display refresh. This prevents race conditions between simultaneous button presses and the sleep watchdog.
+`on_prev`/`on_next`/`on_select`/`on_back`/`on_power_short` all acquire `App._lock` (a `threading.Lock`) before modifying application state or triggering a display refresh, preventing race conditions between simultaneous button presses and the sleep watchdog. `on_power_long` (shutdown) is the one exception — it calls `_shutdown()` directly without acquiring the lock, since shutdown must proceed unconditionally regardless of what else is in progress.
 
-The display hardware push takes ~3s per full refresh. `inky_driver.async_show()` hands the prepared image off to a background `display` worker thread via a single-slot queue and returns immediately, so button callbacks are never blocked waiting for the ePaper panel to finish refreshing. If a new frame arrives before the previous one completes, the stale pending frame is silently dropped and replaced — only the most recent frame is ever shown.
+The display hardware push takes ~6.4s for a full refresh (~3.7s fast, ~1s partial). `uc8179_driver.async_show()` hands the prepared image off to a background `display` worker thread via a single-slot queue and returns immediately, so button callbacks are never blocked waiting for the ePaper panel to finish refreshing. If a new frame arrives before the previous one completes, the stale pending frame is silently dropped and replaced — only the most recent frame is ever shown.
 
 ---
 
@@ -218,8 +220,8 @@ The display hardware push takes ~3s per full refresh. `inky_driver.async_show()`
 
 ePaper displays are fundamentally different from LCD or OLED screens. Understanding this shapes every design decision in the display system:
 
-- **1-bit monochrome.** The UC8179 is driven in black/white mode. The renderer produces RGB images using four color constants (BLACK, DARK_GRAY, LIGHT_GRAY, WHITE), which `inky_driver` converts to 1-bit via a grayscale threshold at 180: values ≥ 180 become white, values < 180 become black. DARK_GRAY (80) → black; LIGHT_GRAY (200) → white.
-- **Full refresh only.** Every page turn triggers a full refresh (~3s). The UC8179 driver supports fast (~1.5s) and partial modes via custom LUT waveforms, but these are not yet validated on this panel and are disabled by default (`refresh_mode: full`).
+- **1-bit monochrome.** The UC8179 is driven in black/white mode. The renderer produces RGB images using four color constants (BLACK, DARK_GRAY, LIGHT_GRAY, WHITE), which `uc8179_driver` converts to 1-bit via a grayscale threshold at 180: values ≥ 180 become white, values < 180 become black. DARK_GRAY (80) → black; LIGHT_GRAY (200) → white.
+- **Refresh modes.** Full refresh (~6.4s) redraws the whole panel via the OTP LUT waveform. Fast (~3.7s) and partial (~1s) modes use a custom 2-phase register LUT for quicker updates; page turns use `fast` and list cursor moves use `partial` automatically, regardless of the `refresh_mode` config default. `auto_full` forces a full refresh after a configurable number of consecutive fast/partial refreshes to prevent ghosting buildup.
 - **Persistent display.** The image remains visible indefinitely with zero power draw. This makes ePaper ideal for a device that shows the same page for minutes at a time.
 - **Temperature sensitivity.** Refresh times are rated at 25°C. Expect slower refreshes in cold environments.
 
@@ -256,7 +258,7 @@ page_cache.put()                   (save PNG to disk)          │
       └──────────────── PIL Image ◄─────────────────────────────┘
                              │
                              ▼
-                    inky_driver.async_show()
+                    uc8179_driver.async_show()
                              │
                       rotate + convert + resize
                       (~10-50ms on calling thread)
@@ -264,7 +266,7 @@ page_cache.put()                   (save PNG to disk)          │
                              ▼ enqueue (non-blocking)
                     ┌── display worker thread ──┐
                     │  write DTM1/DTM2 buffers  │
-                    │  _epd.update()            │  (~3s full refresh)
+                    │  _epd.update()            │  (~6.4s full / ~3.7s fast / ~1s partial)
                     └───────────────────────────┘
 
                     Meanwhile, App._start_prerender()
@@ -296,7 +298,7 @@ page_cache.put()                   (save PNG to disk)          │
 4. Stop when `y` would exceed `display_height − margin_bottom`
 5. Draw the status bar (book title left, page number right) and progress bar (filled black strip at bottom)
 
-**Color palette** — the renderer uses four RGB values. `inky_driver` converts the final image to 1-bit via threshold at 180, so the effective display mapping is:
+**Color palette** — the renderer uses four RGB values. `uc8179_driver` converts the final image to 1-bit via threshold at 180, so the effective display mapping is:
 
 ```python
 BLACK      = (0,   0,   0)    # body text, headers, progress bar fill → black
@@ -318,11 +320,11 @@ LIGHT_GRAY = (200, 200, 200)  # list selection highlight, progress bar bg → wh
 
 **Why a disk cache rather than a memory cache?**
 
-The Raspberry Pi Zero 2 W has 512 MB of RAM shared between the OS, Python runtime, all loaded libraries, and the running application. A single 480×800 RGB image is 1.15 MB uncompressed. Caching even 20 pages would consume ~23 MB — acceptable, but unnecessary when the microSD card is 1000× cheaper than RAM and the bottleneck is always the ePaper refresh (~3s full), not the PNG decode (~3 ms).
+The Raspberry Pi Zero 2 W has 512 MB of RAM shared between the OS, Python runtime, all loaded libraries, and the running application. A single 480×800 RGB image is 1.15 MB uncompressed. Caching even 20 pages would consume ~23 MB — acceptable, but unnecessary when the microSD card is 1000× cheaper than RAM and the bottleneck is always the ePaper refresh (~6.4s full, ~3.7s fast), not the PNG decode (~3 ms).
 
 The cache is invalidated (cleared entirely) when the font size or family changes. Per-book font settings are remembered in the database, so the correct cache entries are used automatically on re-open.
 
-**Look-ahead pre-rendering:** After every page display, `App._start_prerender()` spawns a daemon thread that renders page N+1 into the cache while the display hardware is busy with the current update (~3s full refresh). The next NEXT press is then always a cache hit (~3ms instead of ~50ms).
+**Look-ahead pre-rendering:** After every page display, `App._start_prerender()` spawns a daemon thread that renders page N+1 into the cache while the display hardware is busy with the current update (~1-6.4s depending on refresh mode). The next NEXT press is then always a cache hit (~3ms instead of ~50ms).
 
 ---
 
@@ -335,8 +337,13 @@ All format readers implement the `BookReader` abstract base class from `src/form
 ```python
 class BookReader(ABC):
 
-    def load(self) -> BookMeta:
-        """Parse the book. Must be called before get_page()."""
+    def load(self, book_id: int = 0) -> BookMeta:
+        """Parse the book. Must be called before get_page().
+
+        If book_id > 0 and a matching struct_cache entry exists for the
+        current font size/family, returns immediately without re-parsing
+        or re-paginating the file.
+        """
 
     def page_count(self) -> int:
         """Total display pages after pagination."""
@@ -353,6 +360,8 @@ class BookReader(ABC):
 ```
 
 `BookMeta` is a dataclass holding `title`, `author`, `format`, `cover` (optional PIL Image), and `toc` (list of `{"title": str, "page": int}` dicts).
+
+**Struct cache:** `src/storage/struct_cache.py` persists each book's parsed/paginated paragraph structure to disk (keyed by book, font size, and font family) under `~/.pibook/cache/struct/`. Every format reader's `load()` checks this cache first — a previously-opened book (or one already pre-paginated in the background, see below) opens in well under a second instead of re-parsing the file. After `library_db.scan_books()` finds new books, a background thread pre-paginates the remaining 11 font/size combinations for each one (the 12th was already cached by the initial synchronous open), so switching font size or family later is also instant.
 
 The `get_reader(path)` factory in `src/formats/__init__.py` maps file extensions to reader classes using lazy `importlib.import_module()` calls — format-specific dependencies (PyMuPDF, ebooklib, etc.) are only imported when actually needed, keeping startup time fast.
 
@@ -458,6 +467,8 @@ The application is modeled as an explicit finite state machine in `src/ui/app.py
 
     From any non-SLEEP state:
          POWER short ──► SLEEP ──► (previous state) via any button press
+
+    From any state, including SLEEP:
          POWER long  ──► SHUTDOWN
 ```
 
@@ -474,7 +485,7 @@ Each state owns a slice of the App's instance state:
 | WIFI_SETUP | `_wifi_mode`, `_wifi_ssid`, `_wifi_ip`, `_wifi_password` |
 | SLEEP | `_prev_state` (to restore on wake) |
 
-**Thread safety:** Every public button callback (`on_prev`, `on_next`, `on_select`, `on_back`) acquires `self._lock` before calling the private `_handle_*` method. `on_power_short` and `on_power_long` also acquire the lock. This makes the state machine safe to call from gpiozero's internal event threads.
+**Thread safety:** Every public button callback (`on_prev`, `on_next`, `on_select`, `on_back`) acquires `self._lock` before calling the private `_handle_*` method, as does `on_power_short`. This makes the state machine safe to call from gpiozero's internal event threads. `on_power_long` is the exception — it calls `_shutdown()` directly without acquiring the lock, since shutdown must proceed unconditionally.
 
 ### 6.2 Screen Designs
 
@@ -807,14 +818,17 @@ PiBook has two levels of power management:
 - The application moves to `State.SLEEP` and queues the sleep image to the display asynchronously (non-blocking)
 - Button polling continues — **any button press wakes the device**; the wake press is consumed and does not perform its normal action
 - The Pi CPU remains fully active; this is application-level sleep only, not a hardware suspend
-- A sleep watchdog thread monitors inactivity and triggers sleep automatically after `sleep_timeout` seconds (**default: 0 = disabled**; set to e.g. 300 in `settings.yaml` once the POWER button is wired)
+- A sleep watchdog thread monitors inactivity and triggers sleep automatically after `sleep_timeout` seconds (**default: 300**, now that the POWER button is wired; set to 0 in `settings.yaml` to disable)
 
 **Full shutdown** (POWER long press ≥ 3 seconds):
 - Reading position is saved
 - Open file handles are closed
-- `sudo shutdown -h now` is called — the Pi halts cleanly, then the LiPo SHIM cuts power
+- If `images.offscreen` (`images/poweroff.jpg` by default) exists, it's rendered to the display first
+- `sudo shutdown -h now` is called — the Pi halts cleanly. The PowerBoost 1000C's 5V output does not automatically switch off; it keeps supplying power until its `EN` pin is pulled low or its physical switch is turned off (not currently automated in software)
 
 **Auto-sleep watchdog** runs in a daemon thread, waking every 10 seconds to check `time.monotonic() - last_activity`. Any button press resets `last_activity`. The watchdog does not fire while already in `State.SLEEP`.
+
+**Boot-time power saving:** `systemd/pibook-power.service` runs `scripts/power_save.sh` (installed and enabled by `setup.sh`) before `pibook.service` starts, disabling HDMI output, disabling Bluetooth, setting the CPU governor to `powersave`, and turning off the activity LED — none of which are things the Python application itself controls.
 
 ---
 
@@ -827,11 +841,12 @@ display:
   width: 480          # Logical render width in pixels (portrait canvas)
   height: 800         # Logical render height in pixels (portrait canvas)
   rotation: -90       # Degrees: -90 rotates portrait render to landscape hardware
-  cs_pin: 8           # BCM GPIO for SPI CS    (Bonnet fixed — GPIO8 / RPi pin 24)
+  cs_pin: 8           # BCM GPIO for SPI CS (Bonnet fixed — GPIO8/RPi pin 24); documented only, not actually read by uc8179_driver.py (CS is hardwired to board.CE0)
   dc_pin: 22          # BCM GPIO for D/C        (Bonnet fixed — GPIO22 / RPi pin 15)
   reset_pin: 27       # BCM GPIO for RST        (Bonnet fixed — GPIO27 / RPi pin 13)
   busy_pin: 17        # BCM GPIO for BUSY       (Bonnet fixed — GPIO17 / RPi pin 11)
-  refresh_mode: full  # "full" (~3s) | "fast" (~1.5s, not yet validated) | "partial"
+  refresh_mode: full  # "full" (~6.4s) | "fast" (~3.7s) | "partial" (~1s) — page turns use "fast" and cursor moves use "partial" automatically, regardless of this default
+  auto_full: 5        # Force a full refresh after this many consecutive fast/partial refreshes, to prevent ghosting buildup (0 = disable)
 
 reader:
   font_size: 18       # Default body font size in points
@@ -864,16 +879,17 @@ power:
   sleep_timeout: 300  # Auto-sleep after N seconds of inactivity (0 = disabled)
 
 images:
-  splash: images/pibook.jpg   # Home screen image (480×580 px recommended)
-  sleep: images/sleeping.jpg  # Sleep screen image (scaled to fill display)
+  splash: images/pibook.jpg     # Home screen image (480×580 px recommended)
+  sleep: images/sleeping.jpg    # Sleep screen image (scaled to fill display)
+  offscreen: images/poweroff.jpg  # Shown just before shutdown; leave blank to keep current display as-is
 
 logging:
-  debug: false        # Set true to enable DEBUG-level output (default: INFO only)
+  debug: true         # Set false to log at INFO level only (default ships as true)
 ```
 
-**Portrait mode:** The Adafruit 6396 hardware panel is landscape (800×480). PiBook renders pages at 480×800 (portrait), then rotates the image −90° inside `inky_driver` before sending it to the hardware. The `display.width`/`height` settings reflect the logical render canvas, not the physical panel dimensions.
+**Portrait mode:** The Adafruit 6396 hardware panel is landscape (800×480). PiBook renders pages at 480×800 (portrait), then rotates the image −90° inside `uc8179_driver` before sending it to the hardware. The `display.width`/`height` settings reflect the logical render canvas, not the physical panel dimensions.
 
-**`refresh_mode`:** Only `full` is confirmed working on this panel. `fast` and `partial` modes use register LUT waveforms that have not yet been validated on hardware — they produce display artifacts and are disabled by default. See `ISSUES.md` [019].
+**`refresh_mode`:** `fast` and `partial` modes use a custom 2-phase register LUT waveform and are hardware-validated (see `ISSUES.md` [019], fixed) — `App` already selects `fast` for page turns and `partial` for list cursor moves automatically, regardless of this config default. `refresh_mode` here only sets the mode used for full-state transitions (e.g. opening a book, changing screens).
 
 ---
 
@@ -920,9 +936,9 @@ PiBook starts automatically after reboot. The web UI is available at `http://pib
 3. **Python venv** — creates `.venv/` at the project root and upgrades pip
 4. **Python packages** — installs all packages from `requirements.txt`
 5. **Books directory** — creates `~/Books/`
-6. **Boot config and kernel modules** — appends `dtoverlay=dwc2` (USB OTG) and `dtoverlay=spi0-0cs` (releases GPIO8/SPI CE0 from hardware control so `adafruit_epd` can manage it) to `/boot/firmware/config.txt`; adds `dwc2` and `g_mass_storage` to `/etc/modules`
+6. **Boot config and kernel modules** — appends `dtoverlay=dwc2` (USB OTG) and `dtoverlay=spi0-0cs` (releases GPIO8/SPI CE0 from hardware control so `adafruit_epd` can manage it) to `/boot/firmware/config.txt`, plus three power-saving overlays: `dtoverlay=disable-bt`, `hdmi_blanking=2`, and `camera_auto_detect=0`; adds `dwc2` and `g_mass_storage` to `/etc/modules`
 7. **USB image** — creates `/data/pibook.img` (4 GB, FAT32, labeled PIBOOK) using `dd` + `mkdosfs`
-8. **Systemd service** — writes `/etc/systemd/system/pibook.service` with correct paths for the current user and enables it
+8. **Systemd services** — writes and enables two units: `pibook-power.service` (runs `scripts/power_save.sh` before PiBook starts) and `/etc/systemd/system/pibook.service` (the main app, with correct paths for the current user)
 9. **Sudo permissions** — writes `/etc/sudoers.d/pibook` allowing passwordless `shutdown`, `modprobe`, `rmmod`, `mount`, `umount`, and `nmcli` for the current user
 
 **Service management:**
@@ -950,7 +966,7 @@ cd src
 python main.py
 ```
 
-**Mock display:** When UC8179 hardware is not detected, `inky_driver.show()` saves the rendered PIL Image to `/tmp/pibook_screen.png`. Open this file in any image viewer to inspect the rendered output. On systems with a live image viewer (e.g., `eog`, `feh --auto-reload`), you can watch the display update in real time.
+**Mock display:** When UC8179 hardware is not detected, `uc8179_driver.show()` saves the rendered PIL Image to `/tmp/pibook_screen.png`. Open this file in any image viewer to inspect the rendered output. On systems with a live image viewer (e.g., `eog`, `feh --auto-reload`), you can watch the display update in real time.
 
 **Mock buttons:** When `gpiozero` detects no GPIO hardware, `buttons.py` falls back to a raw keyboard reader:
 
@@ -997,29 +1013,27 @@ img.save("/tmp/test_page.png")
 PiBook/
 ├── README.md                       This file
 ├── ISSUES.md                       Open and resolved bug/limitation tracker
-├── CLAUDE.md                       Guidance for AI-assisted development
 ├── requirements.txt                Python package dependencies
 ├── setup.sh                        One-time system setup script
-├── hardware_wiring.md              GPIO pinout, button wiring, assembly notes
-├── setup_guide.md                  Step-by-step Pi OS and software setup
-├── display-migration-uc8179.md     Notes on migrating from Inky Impression to UC8179
 │
-├── images/                         Display images (splash, sleep)
+├── images/                         Display images (splash, sleep, poweroff)
 │   ├── pibook.jpg                  Home screen splash image (480×580 px ideal)
-│   └── sleeping.jpg                Sleep screen image (scaled to fill display)
+│   ├── sleeping.jpg                Sleep screen image (scaled to fill display)
+│   └── poweroff.jpg                Shown just before shutdown (optional)
 │
 ├── config/
 │   └── settings.yaml               User-editable configuration
 │
-├── systemd/
-│   └── pibook.service              Systemd service unit (template)
+├── systemd/                        Reference unit files — setup.sh generates the actually-installed units itself
+│   ├── pibook.service              Main app service (setup.sh regenerates with the real install paths/user)
+│   └── pibook-power.service        Runs scripts/power_save.sh before pibook.service starts
 │
-├── assets/
-│   └── fonts/                      Optional bundled TrueType fonts (OFL licensed)
-│                                   Place LiberationSerif-Regular.ttf etc. here
-│                                   to override system fonts
+├── scripts/
+│   └── power_save.sh               Disables HDMI/Bluetooth, sets CPU governor to powersave
 │
-├── docs/                           Additional documentation
+├── docs/
+│   ├── hardware_wiring.md          GPIO pinout, button wiring, assembly notes
+│   └── setup_guide.md              Step-by-step Pi OS and software setup
 │
 ├── tests/
 │   ├── test_renderer_mock.py       Off-hardware renderer tests
@@ -1031,14 +1045,14 @@ PiBook/
     │
     ├── display/
     │   ├── __init__.py
-    │   ├── inky_driver.py          UC8179 eInk display driver (mock-safe)
+    │   ├── uc8179_driver.py        UC8179 eInk display driver (mock-safe)
     │   └── renderer.py             Pure PIL page composition functions
     │
     ├── formats/
     │   ├── __init__.py             get_reader() factory, SUPPORTED_EXTENSIONS
     │   ├── base.py                 BookReader ABC, BookMeta dataclass
     │   ├── epub_reader.py          EPUB 2/3 (ebooklib + BeautifulSoup4)
-    │   ├── pymupdf_reader.py       PDF, MOBI, AZW, FB2, CBZ, CBR, XPS (PyMuPDF)
+    │   ├── pymupdf_reader.py       PDF, MOBI, AZW, AZW3, FB2, CBZ, CBR, XPS (PyMuPDF)
     │   ├── txt_reader.py           Plain text and HTML
     │   ├── rtf_reader.py           RTF (striprtf)
     │   └── md_reader.py            Markdown (markdown-it-py)
@@ -1046,7 +1060,8 @@ PiBook/
     ├── storage/
     │   ├── __init__.py
     │   ├── library_db.py           SQLite library, book metadata, reading state
-    │   └── page_cache.py           Disk PNG cache for rendered pages
+    │   ├── page_cache.py           Disk PNG cache for rendered pages
+    │   └── struct_cache.py         Disk cache for parsed/paginated book structure
     │
     ├── input/
     │   ├── __init__.py
@@ -1060,7 +1075,9 @@ PiBook/
     │
     └── ui/
         ├── __init__.py
-        └── app.py                  App state machine, screen routing
+        ├── app.py                  App state machine, screen routing
+        └── screens/
+            └── __init__.py         Empty — reserved, not yet used
 ```
 
 ---
@@ -1077,7 +1094,7 @@ All dependencies are listed in `requirements.txt`. The table below explains why 
 | `pillow` | ≥ 10.0.0 | Image composition and font rendering | Industry standard PIL fork; used for all screen rendering |
 | `ebooklib` | ≥ 0.18 | EPUB 2/3 parsing | Most complete Python EPUB library; handles spine, TOC, and metadata |
 | `beautifulsoup4` | ≥ 4.12 | HTML parsing within EPUB chapters | Required by ebooklib for XHTML content extraction |
-| `PyMuPDF` | ≥ 1.24.0 | PDF, MOBI, FB2, CBZ, CBR, XPS | Single library supporting 9 formats; renders to PIL Image natively |
+| `PyMuPDF` | ≥ 1.24.0 | PDF, MOBI, AZW, AZW3, FB2, CBZ, CBR, XPS | Single library supporting 8 formats; renders to PIL Image natively |
 | `striprtf` | ≥ 0.0.26 | RTF to plain text conversion | Lightweight; no native Python RTF library with better support exists |
 | `markdown-it-py` | ≥ 3.0 | Markdown parsing | Spec-compliant CommonMark parser with table extension; produces a token stream that MDReader walks to emit sentinel-tagged paragraphs |
 | `gpiozero` | ≥ 2.0 | GPIO button handling | Official Raspberry Pi recommended library; Pythonic API, no cleanup needed |
@@ -1095,7 +1112,7 @@ The modular architecture is designed to make common extensions straightforward.
 **Adding a new ebook format:**
 
 1. Create `src/formats/myformat_reader.py` inheriting from `BookReader`
-2. Implement `load()`, `page_count()`, and `get_page()`
+2. Implement `load(book_id=0)`, `page_count()`, and `get_page()` — have `load()` check `struct_cache` for an existing entry keyed on `book_id`/font size/font family before parsing, and save a fresh entry after pagination, so re-opens and font switches are instant
 3. Add the file extension mapping to `_FORMAT_MAP` in `src/formats/__init__.py`
 
 That's it — the factory, library scanner, web uploader, and USB importer all use `SUPPORTED_EXTENSIONS` automatically.
@@ -1135,10 +1152,10 @@ Set `power.sleep_timeout: 0` in `config/settings.yaml`.
 
 **Current limitations:**
 
-- **Fast refresh not yet working.** `refresh_mode: fast` was implemented using register LUT waveforms sourced from GxEPD2, but hardware testing revealed the second and subsequent refreshes produce an inverted display with ghosting artifacts. The root cause is likely incorrect waveform byte values for this specific panel. `refresh_mode: full` (~3s) is the only confirmed-working mode. See `ISSUES.md` [019].
+- **Font anti-aliasing threshold.** The 1-bit conversion threshold (180) makes curved/diagonal-stroke letters appear slightly heavier than straight-stroke ones; not yet exposed as a config setting. See `ISSUES.md` [018].
 - **Temperature sensitivity.** UC8179 refresh times are rated at 25°C. In cold environments (below ~10°C) refreshes may take significantly longer.
 - **MOBI/AZW DRM.** Files purchased from Amazon with DRM enabled cannot be opened. Only DRM-free MOBI/AZW files are supported.
-- **Book loading time.** Opening a book for the first time (or after a font-size change) requires paginating the full text, which takes 5–10 seconds on a Zero 2 W. The display shows the previous screen during this time.
+- **Book loading time.** Opening a book for the first time requires paginating the full text, which takes 5–10 seconds on a Zero 2 W. Subsequent opens (and any font-size/family switch after the background pre-pagination pass completes) hit the struct cache and take well under a second — see 5.1's "Struct cache" note.
 - **No font bundling.** The repo does not include font files. If system Liberation fonts are not installed, Pillow's bitmap fallback is used (no TrueType quality). Install with `sudo apt install fonts-liberation`.
 - **USB and power share one port.** The OTG USB port cannot simultaneously transfer data and charge the battery. A powered USB hub with OTG passthrough would be needed for simultaneous operation.
 
@@ -1151,7 +1168,6 @@ Set `power.sleep_timeout: 0` in `config/settings.yaml`.
 - **Battery level indicator** on the home and settings screens (requires PiJuice or similar)
 - **Multiple font options** (allow choosing between bundled fonts)
 - **OPDS catalog server** (expose the library as a standard OPDS feed for Calibre and other clients)
-- **Fast refresh validation** (correct LUT waveform values for the GDEW075T7 panel to enable ~1.5s page turns)
 
 ---
 

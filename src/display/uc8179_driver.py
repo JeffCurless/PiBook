@@ -62,7 +62,7 @@ class _UC8179:
     adafruit_epd.uc8179.Adafruit_UC8179.power_up() is the only sequence
     confirmed to make the display respond.  display() calls:
       1. _epd.power_up()        — hardware reset + full UC8179 init (OTP LUT)
-      2. [fast mode] _load_fast_lut() — override OTP with 2-phase register LUT
+      2. [fast/partial mode] _load_fast_lut() — override OTP with 2-phase register LUT
       3. _epd.write_ram(0)      — sends DTM1 (0x10) command
       4. direct spi_device.write(buf) — our correctly-bit-ordered image data
       5. _epd.write_ram(1)      — sends DTM2 (0x13) command

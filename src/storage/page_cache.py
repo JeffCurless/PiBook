@@ -1,7 +1,7 @@
 """Disk-backed page cache for rendered PIL Images.
 
 Avoids re-rendering pages when navigating backwards or returning to a book.
-Keys: (book_id, page_index, font_size) → PNG file on disk.
+Keys: (book_id, page_index, font_size, font_family, display WxH) → PNG file on disk.
 """
 
 import hashlib

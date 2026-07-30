@@ -1,7 +1,7 @@
 """PIL-based page renderer for PiBook.
 
 Converts book content (text strings or images) into 480×800 PIL Images
-(portrait canvas).  inky_driver rotates each image −90° to 800×480 for the
+(portrait canvas).  uc8179_driver rotates each image −90° to 800×480 for the
 physical UC8179 panel before writing to hardware.
 """
 
@@ -13,7 +13,7 @@ import config
 
 log = logging.getLogger(__name__)
 
-# UI color palette. Renderer produces RGB images; inky_driver converts to 1-bit monochrome.
+# UI color palette. Renderer produces RGB images; uc8179_driver converts to 1-bit monochrome.
 BLACK = (0, 0, 0)
 WHITE = (255, 255, 255)
 DARK_GRAY = (80, 80, 80)
@@ -41,7 +41,9 @@ _ALERT_PAD_X = 10   # horizontal padding after the left border
 _ALERT_BORDER_W = 4  # left colored border width
 
 # Alert type → (border/title RGB color, display label).
-# Colors chosen to map cleanly to the Inky Impression 7-color ACeP palette.
+# Distinct RGB colors per alert type; uc8179_driver reduces the final image
+# to 1-bit black/white via a grayscale threshold, so these only differentiate
+# alert types in mock-mode PNG previews, not on the monochrome panel itself.
 _ALERT_STYLES: dict[str, tuple[tuple[int, int, int], str]] = {
     "NOTE":      ((30,  90, 210), "Note"),
     "TIP":       ((30, 150,  60), "Tip"),
@@ -224,7 +226,7 @@ def render_text_page(
         font_family: Override font family from config.
 
     Returns:
-        480×800 RGB PIL Image (portrait canvas; inky_driver rotates to hardware orientation).
+        480×800 RGB PIL Image (portrait canvas; uc8179_driver rotates to hardware orientation).
     """
     if font_size is None:
         font_size = config.get("reader", "font_size", 20)
@@ -522,7 +524,7 @@ def render_home_screen(
 
 _PREVIEW_HEADING = "PiBook"
 _PREVIEW_BODY = [
-    "A full-featured, open source eReader built on a Raspberry Pi Zero 2 W and a Pimoroni Inky Impression 7.3\u201d ePaper display. Designed as a community alternative to proprietary devices like the Kindle \u2014 hackable, extensible, and free.",
+    "A full-featured, open source eReader built on a Raspberry Pi Zero 2 W and an Adafruit 6396 7.5\u201d monochrome eInk display (UC8179). Designed as a community alternative to proprietary devices like the Kindle \u2014 hackable, extensible, and free.",
     "A comfortable font makes long reading sessions effortless. Choose the size and family that works best for your eyes.",
 ]
 FONT_SIZES = [16, 18, 20, 22, 24, 28]

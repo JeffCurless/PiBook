@@ -32,12 +32,13 @@ bash setup.sh
 
 This will:
 - Install system dependencies
-- Enable SPI for the display
+- Enable SPI (for the display) and I2C (for the Bonnet's STEMMA QT port)
 - Create a Python virtual environment
 - Install all Python packages
+- Configure USB gadget mode and power-saving boot overlays (disable Bluetooth, allow HDMI to power off, skip camera probe)
 - Create the USB mass storage image
-- Configure USB gadget mode
-- Install and enable the systemd service
+- Install and enable two systemd services: `pibook-power.service` (runs `scripts/power_save.sh` before PiBook starts) and `pibook.service` (the main app)
+- Configure passwordless sudo for shutdown, USB gadget control, and WiFi configuration
 
 ## 5. Reboot
 
@@ -66,8 +67,7 @@ Open a browser to `http://pibook.local:8080` and upload an EPUB or PDF.
 
 ### Display not updating
 - Check SPI is enabled: `ls /dev/spi*` should show devices.
-- Check all jumper wire connections to the FPC breakout are secure (see `docs/hardware_wiring.md`).
-- Verify BS1 (FPC pin 8) is wired to GND — if floating, the display may not respond.
+- Check the Adafruit E-Ink Bonnet 6418 is fully seated on the GPIO header, and the eInk panel's FPC ribbon cable is fully inserted into the Bonnet's connector (see `docs/hardware_wiring.md`).
 - Check `journalctl -u pibook -n 50` for errors.
 
 ### Buttons not responding
@@ -82,7 +82,7 @@ Open a browser to `http://pibook.local:8080` and upload an EPUB or PDF.
 ### USB mass storage not working
 - Ensure you're using the **OTG USB port** (labeled "USB"), not the power port.
 - Use a data-capable USB cable (not charge-only).
-- Verify `/data/pibook.img` exists and `dtoverlay=dwc2` is in `/boot/config.txt`.
+- Verify `/data/pibook.img` exists and `dtoverlay=dwc2` is in `/boot/firmware/config.txt` (or `/boot/config.txt` on older Pi OS releases).
 
 ## Manual Operation
 

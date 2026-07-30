@@ -2,11 +2,11 @@
 """PiBook — ePaper eReader entry point.
 
 Starts:
-  1. Library database (SQLite)
+  1. App() — in-memory state only, no I/O yet
   2. WiFi web server (Flask, background thread)
   3. Button handler (gpiozero or keyboard mock)
   4. Sleep watchdog (background thread)
-  5. Main UI application loop
+  5. app.start() — library database init/scan and first screen render
 """
 
 import logging
@@ -29,7 +29,7 @@ log = logging.getLogger("pibook")
 
 
 def main():
-    """Bootstrap PiBook: start library DB, web server, buttons, sleep watchdog, then UI."""
+    """Bootstrap PiBook: construct App, start web server, buttons, sleep watchdog, then init library DB and show first screen."""
     from ui.app import App
     from input.buttons import ButtonHandler
     from transfer.web_server import WebServer

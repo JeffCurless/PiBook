@@ -17,7 +17,7 @@ import time
 from enum import Enum, auto
 from typing import Optional
 
-from display import inky_driver, renderer
+from display import uc8179_driver, renderer
 from storage import library_db, page_cache
 from formats import get_reader
 from formats.base import BookReader, BookMeta
@@ -376,7 +376,7 @@ class App:
         self._prev_state = self._state
         self._state = State.SLEEP
         log.info("Entering sleep")
-        inky_driver.async_show(renderer.render_sleep_screen())
+        uc8179_driver.async_show(renderer.render_sleep_screen())
 
     def _wake(self) -> None:
         """Restore the state saved by _sleep() and refresh the display."""
@@ -407,7 +407,7 @@ class App:
             x_off = (img.width - W) // 2
             y_off = (img.height - H) // 2
             img = img.crop((x_off, y_off, x_off + W, y_off + H))
-            inky_driver.show(img)
+            uc8179_driver.show(img)
         subprocess.run(["sudo", "shutdown", "-h", "now"])
 
     def _show_reader_menu(self) -> None:
@@ -498,7 +498,7 @@ class App:
 
         refresh_mode overrides config.DISPLAY_REFRESH_MODE for this update:
           "partial" — only changed pixels driven (cursor moves, small UI changes)
-          "fast"    — full frame with short LUT waveforms (~1.5 s, for page turns)
+          "fast"    — full frame with short LUT waveforms (~3.7 s, for page turns)
           None      — use config default (full refresh)
         """
         try:
@@ -507,7 +507,7 @@ class App:
             if img:
                 log.debug("Frame ready in %.1fms — queuing for display (mode=%s)",
                           (time.monotonic() - t0) * 1000, refresh_mode or "config")
-                inky_driver.async_show(img, mode=refresh_mode)
+                uc8179_driver.async_show(img, mode=refresh_mode)
                 self._start_prerender()
         except Exception as e:
             log.error("Display refresh error: %s", e)
@@ -596,8 +596,9 @@ class App:
     def _start_prerender(self) -> None:
         """Pre-render page N+1 into the disk cache on a daemon thread.
 
-        Called right after the current page is queued for display, so the 27s
-        hardware refresh window is used for rendering rather than wasted.
+        Called right after the current page is queued for display, so the
+        hardware refresh window (~1-6.4 s depending on refresh mode) is used
+        for rendering rather than wasted.
         The lock is held only during get_page() (microseconds for text books),
         then released before the PIL rendering work.
         """

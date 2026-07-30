@@ -3,9 +3,9 @@
 display:
   width: 480
   height: 800
-  rotation: -90         # degrees; -90 rotates landscape panel into portrait
+  rotation: -90         # degrees; -90 rotates the portrait render canvas into landscape for the physical panel
   # Adafruit E-Ink Bonnet 6418 fixed SPI + control pin assignments (BCM GPIO numbers)
-  cs_pin: 8             # GPIO8  (SPI0 CE0, RPi pin 24)  — bonnet fixed
+  cs_pin: 8             # GPIO8 (SPI0 CE0, RPi pin 24) — bonnet fixed; documented only, not read by uc8179_driver.py (CS is hardwired to board.CE0)
   dc_pin: 22            # GPIO22 (RPi pin 15)             — bonnet fixed
   reset_pin: 27         # GPIO27 (RPi pin 13)             — bonnet fixed
   busy_pin: 17          # GPIO17 (RPi pin 11)             — bonnet fixed

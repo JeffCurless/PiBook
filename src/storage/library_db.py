@@ -188,11 +188,13 @@ def scan_books() -> int:
 
 
 def _prepaginate_bg(tasks: list) -> None:
-    """Background worker: paginate all font/size combinations for imported books.
+    """Background worker: paginate the remaining font/size combinations for imported books.
 
     Runs after scan_books() so upload responds immediately while the Pi Zero
-    paginates all 12 font combos (~60-90s total). Each result is saved to
-    struct_cache so future opens at any font are instant.
+    paginates the remaining 11 font combos (~60-90s total) — the 12th (the
+    size/family scan_books() already opened with) is skipped since it's
+    already cached. Each result is saved to struct_cache so future opens at
+    any font are instant.
     """
     from formats.epub_reader import _paginate_paragraphs
     from storage import struct_cache

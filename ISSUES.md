@@ -12,7 +12,7 @@ Format: **[ID] Title** — description, affected file(s), resolution.
 ### [018] Font rendering — anti-aliasing threshold needs tuning per font/size
 
 **Severity:** Low — text is legible but certain letter shapes appear heavier than others
-**Affects:** `src/display/inky_driver.py` (`_UC8179.display()`), `config/settings.yaml`
+**Affects:** `src/display/uc8179_driver.py` (`_UC8179.display()`), `config/settings.yaml`
 **Status:** Open
 
 **Description:**
@@ -24,7 +24,7 @@ Observed on the sentence *"A strange feature about the tomb."* — the crossbars
 Threshold raised from 128 → 180 in `_UC8179.display()`. This discards more of the anti-aliasing fringe and produces more even stroke weights. Improvement is visible but the ideal threshold value is font- and size-dependent.
 
 ```python
-# src/display/inky_driver.py — _UC8179.display()
+# src/display/uc8179_driver.py — _UC8179.display()
 img_gray   = image.convert("L")
 img_thresh = img_gray.point(lambda x: 255 if x >= 180 else 0)
 buf        = bytes(img_thresh.convert("1", dither=Image.NONE).tobytes())
@@ -47,7 +47,7 @@ buf        = bytes(img_thresh.convert("1", dither=Image.NONE).tobytes())
 ### [019] Fast/partial refresh LUT tables need hardware validation
 
 **Severity:** Medium
-**Affects:** `src/display/inky_driver.py` (`_LUT_FAST`, `_UC8179._load_fast_lut()`, `display()`)
+**Affects:** `src/display/uc8179_driver.py` (`_LUT_FAST`, `_UC8179._load_fast_lut()`, `display()`)
 **Status:** Fixed — hardware-validated. Fast mode: 3.7 s vs 6.4 s full (42% faster).
 
 **Root causes:**
@@ -215,6 +215,7 @@ The default `sleep_timeout` was 300 seconds. During early hardware bring-up the 
 - Default changed to `sleep_timeout: 0` (disabled) in `config/settings.yaml`.
 - The sleep watchdog already short-circuits on `sleep_timeout <= 0`; no code change was needed.
 - Set to a non-zero value once the POWER button is physically connected.
+- Since re-enabled: with the POWER button wired, `config/settings.yaml` now ships with `sleep_timeout: 300`.
 
 ---
 
@@ -238,7 +239,7 @@ The home screen displayed only a plain text "PiBook" heading, a separator line, 
 ### [012] Image preparation delayed hardware update start
 
 **Severity:** Low — added unnecessary latency before ePaper refresh
-**Affects:** `src/display/inky_driver.py`
+**Affects:** `src/display/uc8179_driver.py`
 **Status:** Fixed
 
 **Description:**
@@ -276,10 +277,10 @@ Font size was a single global runtime value (`App._font_size`). When a book was 
 **Status:** Fixed
 
 **Description:**
-`_sleep()` called `inky_driver.show()` (the blocking synchronous variant), which ran the full ~27-second ePaper hardware refresh while holding no lock but blocking the calling thread. For watchdog-triggered sleep this blocked the watchdog thread for 27s. Additionally, only `on_power_short()` checked for `State.SLEEP` and called `_wake()` — the four navigation buttons did nothing in SLEEP state, making recovery impossible when the POWER button is not yet wired.
+`_sleep()` called `uc8179_driver.show()` (the blocking synchronous variant), which ran the full ~27-second ePaper hardware refresh while holding no lock but blocking the calling thread. For watchdog-triggered sleep this blocked the watchdog thread for 27s. Additionally, only `on_power_short()` checked for `State.SLEEP` and called `_wake()` — the four navigation buttons did nothing in SLEEP state, making recovery impossible when the POWER button is not yet wired.
 
 **Resolution:**
-- `_sleep()` changed to call `inky_driver.async_show()` — the sleep screen is queued and the method returns immediately.
+- `_sleep()` changed to call `uc8179_driver.async_show()` — the sleep screen is queued and the method returns immediately.
 - Added `_wake_if_sleeping()` helper: returns `True` and calls `_wake()` if currently in `State.SLEEP`.
 - `on_prev()`, `on_next()`, `on_select()`, and `on_back()` each call `_wake_if_sleeping()` first and return early if it fires, so any button wakes the device without also performing its normal action.
 
