@@ -84,7 +84,7 @@ Add a `_books_dirty` flag to `App` (default `True`). Set it in `on_library_chang
 ### [018] Font rendering — anti-aliasing threshold needs tuning per font/size
 
 **Severity:** Low — text is legible but certain letter shapes appear heavier than others
-**Affects:** `src/display/inky_driver.py` (`_UC8179.display()`), `config/settings.yaml`
+**Affects:** `src/display/uc8179_driver.py` (`_UC8179.display()`), `config/settings.yaml`
 **Status:** Open
 
 **Description:**
@@ -96,7 +96,7 @@ Observed on the sentence *"A strange feature about the tomb."* — the crossbars
 Threshold raised from 128 → 180 in `_UC8179.display()`. This discards more of the anti-aliasing fringe and produces more even stroke weights. Improvement is visible but the ideal threshold value is font- and size-dependent.
 
 ```python
-# src/display/inky_driver.py — _UC8179.display()
+# src/display/uc8179_driver.py — _UC8179.display()
 img_gray   = image.convert("L")
 img_thresh = img_gray.point(lambda x: 255 if x >= 180 else 0)
 buf        = bytes(img_thresh.convert("1", dither=Image.NONE).tobytes())
@@ -189,7 +189,7 @@ The POWER button fired two independent gpiozero handlers: `when_pressed` (immedi
 called `on_power_short()` → `_sleep()`, which queues a full-refresh sleep image via `async_show()`
 onto the background `display` thread; `when_held` (after `hold_time`, default 3s, while still held)
 called `on_power_long()` → `_shutdown()`, which pushes the home/startup screen to the panel via the
-*synchronous* `inky_driver.show()` — a direct call into the same `_UC8179` driver object, bypassing
+*synchronous* `uc8179_driver.show()` — a direct call into the same `_UC8179` driver object, bypassing
 the queue entirely. A full-refresh update takes several seconds, so a hold crossing the 3-second
 threshold reliably had the sleep refresh from `when_pressed` still in flight on the display thread
 when `_shutdown()`'s direct call started driving the SPI bus from the GPIO callback thread — two
@@ -224,7 +224,7 @@ far. Removed the stray `usb_mode=self._usb_mode` argument.
 
 **Description:**
 `_shutdown()` called `subprocess.run(["sudo", "shutdown", "-h", "now"])` unconditionally, with no
-check for whether the app was actually running on the PiBook reader hardware. `inky_driver` and
+check for whether the app was actually running on the PiBook reader hardware. `uc8179_driver` and
 `input.buttons` both already fall back to mock mode when their respective hardware isn't present,
 but `_shutdown()` didn't consult either flag, so reaching the shutdown path during mock-mode
 development — e.g. the keyboard mock's `x` key (POWER long) — issued a real, passwordless (per
@@ -238,7 +238,7 @@ hardware (e.g. a Pi-based workstation), so a "is this some Raspberry Pi" check d
 "this is the eReader" from "this is any other Pi in the house." It would not have prevented this
 exact incident.
 
-**Resolution:** gate the real shutdown call on `inky_driver.is_mock()` instead — a new accessor
+**Resolution:** gate the real shutdown call on `uc8179_driver.is_mock()` instead — a new accessor
 around the module's existing `_MOCK` flag, which is already set correctly based on whether the
 actual UC8179 panel hardware responded at startup, independent of what SoC is underneath. If no
 panel was detected, `_shutdown()` logs a warning and skips `subprocess.run(...)` entirely.
@@ -248,7 +248,7 @@ panel was detected, `_shutdown()` logs a warning and skips `subprocess.run(...)`
 ### [032] Bulk SPI writes at 1 MHz + fixed sleeps in adafruit_epd refresh path
 
 **Severity:** Medium — ~1.5 s of avoidable overhead per fast page turn
-**Affects:** `src/display/inky_driver.py` (`display_packed()`, `_refresh_and_wait()`), `config/settings.yaml` (`display.spi_baudrate`)
+**Affects:** `src/display/uc8179_driver.py` (`display_packed()`, `_refresh_and_wait()`), `config/settings.yaml` (`display.spi_baudrate`)
 **Status:** Fixed — hardware-validated. Fast page turns: 2.6 s → 1.1 s.
 
 **Description:**
@@ -269,7 +269,7 @@ Steady 1.1 s per fast page turn: init 0 ms (power/LUT skip confirmed working), D
 ### [031] Panel kept powered between refreshes
 
 **Severity:** Medium
-**Affects:** `src/display/inky_driver.py` (`display_packed()`, `power_down_if_idle()`, `_show_worker()`), `config/settings.yaml` (`display.idle_powerdown`)
+**Affects:** `src/display/uc8179_driver.py` (`display_packed()`, `power_down_if_idle()`, `_show_worker()`), `config/settings.yaml` (`display.idle_powerdown`)
 **Status:** Fixed — hardware-validated. Fast page turns: 3.7 s → 2.6 s.
 
 **Description:**
@@ -283,14 +283,14 @@ Consecutive fast page turns measured at a steady 2.6 s (was 3.7 s) with `Frame r
 ### [021] Page cache hits still decode PNG from disk — no in-memory layer
 
 **Severity:** High — full SD-card read + PNG decompression on every page navigation
-**Affects:** `src/storage/page_cache.py`, `src/ui/app.py` (`_render_current_state()`), `src/display/inky_driver.py`
+**Affects:** `src/storage/page_cache.py`, `src/ui/app.py` (`_render_current_state()`), `src/display/uc8179_driver.py`
 **Status:** Fixed
 
 **Description:**
 `page_cache.get()` called `Image.open(path)` on every cache hit, so every page turn paid an SD-card read and PNG decode, followed by RGB rotation, grayscale conversion, thresholding, and 1-bit packing on the display thread.
 
 **Resolution:**
-Went further than the originally proposed PIL-Image memory layer: the memory layer stores the final packed 1-bit DTM buffer (48 KB) instead of a decoded RGB image (~1.1 MB). `inky_driver.pack_image()` performs rotate + threshold + pack once; `page_cache.get_packed()`/`put_packed()` hold the last 16 buffers in an `OrderedDict` LRU (~0.75 MB max) guarded by a lock. A memory hit hands display-ready bytes straight to SPI via `display_packed()` — zero image processing on the page-turn path. The prerender worker populates the packed layer for pages N±1. Disk PNGs remain as the persistent second layer; memory layer is evicted by `clear_all()` and `invalidate_book()`. The threshold also moved from a Python lambda to a 256-entry `point()` table that runs in C.
+Went further than the originally proposed PIL-Image memory layer: the memory layer stores the final packed 1-bit DTM buffer (48 KB) instead of a decoded RGB image (~1.1 MB). `uc8179_driver.pack_image()` performs rotate + threshold + pack once; `page_cache.get_packed()`/`put_packed()` hold the last 16 buffers in an `OrderedDict` LRU (~0.75 MB max) guarded by a lock. A memory hit hands display-ready bytes straight to SPI via `display_packed()` — zero image processing on the page-turn path. The prerender worker populates the packed layer for pages N±1. Disk PNGs remain as the persistent second layer; memory layer is evicted by `clear_all()` and `invalidate_book()`. The threshold also moved from a Python lambda to a 256-entry `point()` table that runs in C.
 
 ---
 
@@ -311,7 +311,7 @@ Removed the calls from the page-turn handlers. Reading position is persisted at 
 ### [026] buf_neg XOR computed unconditionally even when unused in fast/partial mode
 
 **Severity:** Low — 10–30 ms Python loop wasted on every fast/partial display update
-**Affects:** `src/display/inky_driver.py` (`display_packed()`)
+**Affects:** `src/display/uc8179_driver.py` (`display_packed()`)
 **Status:** Fixed
 
 **Description:**
@@ -339,7 +339,7 @@ Candidates are now `(page_index + 1, page_index - 1)`. The worker also checks th
 ### [030] Auto-full refresh limit removed — unlimited fast refreshes validated on hardware
 
 **Severity:** Medium — potential cumulative ghosting / long-term panel DC imbalance
-**Affects:** `src/display/inky_driver.py` (`_UC8179.display()`)
+**Affects:** `src/display/uc8179_driver.py` (`_UC8179.display()`)
 **Status:** Fixed — hardware-validated, 40 consecutive fast page turns with no leftover artifacts
 
 **Description:**
@@ -369,7 +369,7 @@ Added `@functools.lru_cache(maxsize=32)` to `_load_font()`. All but the first ca
 ### [019] Fast/partial refresh LUT tables need hardware validation
 
 **Severity:** Medium
-**Affects:** `src/display/inky_driver.py` (`_LUT_FAST`, `_UC8179._load_fast_lut()`, `display()`)
+**Affects:** `src/display/uc8179_driver.py` (`_LUT_FAST`, `_UC8179._load_fast_lut()`, `display()`)
 **Status:** Fixed — hardware-validated. Fast mode: 3.7 s vs 6.4 s full (42% faster).
 
 **Root causes:**
@@ -543,7 +543,7 @@ The home screen displayed only a plain text "PiBook" heading, a separator line, 
 ### [012] Image preparation delayed hardware update start
 
 **Severity:** Low — added unnecessary latency before ePaper refresh
-**Affects:** `src/display/inky_driver.py`
+**Affects:** `src/display/uc8179_driver.py`
 **Status:** Fixed
 
 **Description:**
@@ -581,10 +581,10 @@ Font size was a single global runtime value (`App._font_size`). When a book was 
 **Status:** Fixed
 
 **Description:**
-`_sleep()` called `inky_driver.show()` (the blocking synchronous variant), which ran the full ~27-second ePaper hardware refresh while holding no lock but blocking the calling thread. For watchdog-triggered sleep this blocked the watchdog thread for 27s. Additionally, only `on_power_short()` checked for `State.SLEEP` and called `_wake()` — the four navigation buttons did nothing in SLEEP state, making recovery impossible when the POWER button is not yet wired.
+`_sleep()` called `uc8179_driver.show()` (the blocking synchronous variant), which ran the full ~27-second ePaper hardware refresh while holding no lock but blocking the calling thread. For watchdog-triggered sleep this blocked the watchdog thread for 27s. Additionally, only `on_power_short()` checked for `State.SLEEP` and called `_wake()` — the four navigation buttons did nothing in SLEEP state, making recovery impossible when the POWER button is not yet wired.
 
 **Resolution:**
-- `_sleep()` changed to call `inky_driver.async_show()` — the sleep screen is queued and the method returns immediately.
+- `_sleep()` changed to call `uc8179_driver.async_show()` — the sleep screen is queued and the method returns immediately.
 - Added `_wake_if_sleeping()` helper: returns `True` and calls `_wake()` if currently in `State.SLEEP`.
 - `on_prev()`, `on_next()`, `on_select()`, and `on_back()` each call `_wake_if_sleeping()` first and return early if it fires, so any button wakes the device without also performing its normal action.
 

@@ -4,7 +4,7 @@ Disk layer: (book_id, page_index, font_size, font_family) → PNG file.
 Survives restarts; avoids re-rendering pages when returning to a book.
 
 Memory layer: same key → packed 1-bit DTM buffer (48 KB) from
-inky_driver.pack_image().  A memory hit hands display-ready bytes straight
+uc8179_driver.pack_image().  A memory hit hands display-ready bytes straight
 to the display thread — no SD read, PNG decode, rotation, or threshold.
 """
 

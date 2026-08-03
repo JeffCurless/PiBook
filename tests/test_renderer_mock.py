@@ -6,7 +6,7 @@ Run on any machine:
 
 Produces PNG files in /tmp/ for visual inspection. Tests that the renderer
 produces correctly-sized images for the 6396 panel (480x800 portrait, which
-inky_driver rotates to 800x480 for the physical panel).
+uc8179_driver rotates to 800x480 for the physical panel).
 """
 
 import sys
@@ -14,7 +14,7 @@ import os
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-# Force mock mode before importing inky_driver (no Blinka needed)
+# Force mock mode before importing uc8179_driver (no Blinka needed)
 os.environ["BLINKA_MCP2221"] = ""  # doesn't matter; init will fail → mock
 
 
@@ -94,10 +94,10 @@ def test_renderer_home():
 
 def test_prepare_image_rotation():
     """Confirm _prepare_image rotates 480x800 → 800x480 for the physical panel."""
-    print("\n[4] inky_driver._prepare_image rotation (mock mode)")
+    print("\n[4] uc8179_driver._prepare_image rotation (mock mode)")
     try:
-        from display import inky_driver
-        assert inky_driver._MOCK, "Expected mock mode on a non-Pi machine"
+        from display import uc8179_driver
+        assert uc8179_driver._MOCK, "Expected mock mode on a non-Pi machine"
 
         from PIL import Image
         portrait = Image.new("RGB", (480, 800), (200, 200, 200))

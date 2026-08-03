@@ -62,7 +62,7 @@ The passive breakout maps FPC pins 1:1 to numbered header positions.
 † BS1 selects SPI mode when pulled LOW — wire directly to GND (RPi Pin 6).
 
 **Notes:**
-- GPIO pins are chosen to avoid conflicts with button GPIOs (5, 6, 16, 24, 26).
+- GPIO pins are chosen to avoid conflicts with button GPIOs (5, 6, 16, 24, 15).
 - MISO is not wired — eInk displays are write-only. Do not use 5V.
 - FPC pins 1–7 (NC/internal) and 18–24 (VDD/VPP/VSH1/VGH/VSL/VGL/VCOM) are internal panel
   power rails driven by the UC8179's onboard DC-DC — leave unconnected.
