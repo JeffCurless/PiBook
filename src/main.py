@@ -54,7 +54,6 @@ def main():
     buttons.on_next = app.on_next
     buttons.on_select = app.on_select
     buttons.on_back = app.on_back
-    buttons.on_power_short = app.on_power_short
     buttons.on_power_long = app.on_power_long
     buttons.start()
 

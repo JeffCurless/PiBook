@@ -133,8 +133,15 @@ The software is structured so that battery monitoring can be added to `src/ui/ap
 
 | Press duration | Action |
 |---------------|--------|
-| < 3 seconds   | Toggle sleep / wake |
+| < 3 seconds   | No action |
 | ≥ 3 seconds   | Safe system shutdown (`sudo shutdown -h now`) |
+
+There is no short-press sleep/wake toggle on POWER — the EN/GND switch is the sole full power-off
+mechanism, so a manual sleep trigger added nothing but a hazard: pressing POWER used to queue a
+sleep-screen refresh immediately, and if the hold continued past 3 seconds, `_shutdown()`'s
+synchronous panel write could race that still-in-flight refresh on the same SPI bus. The device
+still auto-sleeps after `power.sleep_timeout` seconds of inactivity (§ below); any of the other
+four buttons wakes it.
 
 ---
 
@@ -463,8 +470,10 @@ SETTINGS ──SELECT on WiFi item──► WIFI_SETUP
 WIFI_SETUP ──BACK──► SETTINGS
 
 From any non-SLEEP state:
-     POWER short ──► SLEEP ──► (previous state) via any button press
-     POWER long  ──► SHUTDOWN
+     POWER (≥3s hold) ──► SHUTDOWN
+
+Inactivity watchdog, any non-SLEEP state:
+     sleep_timeout elapsed ──► SLEEP ──► (previous state) via any of PREV/NEXT/SELECT/BACK
 ```
 
 **State data:**
@@ -666,10 +675,9 @@ The web page at `/wifi` lets the user connect to a new network by typing an SSID
 | NEXT | Open last-read book | Scroll down | Next page | Scroll down | Increase font size | — | Wake |
 | SELECT | Open library | Open book | Cycle font size | Execute action | Toggle Serif/Sans | Stop hotspot (hotspot mode only) | Wake |
 | BACK | Open settings | Return to home | Return to library | Return to home | Apply & return to Settings | Stop hotspot & return to Settings | Wake |
-| POWER (short) | Sleep | Sleep | Sleep | Sleep | Sleep | Sleep | Wake |
-| POWER (long) | Shutdown | Shutdown | Shutdown | Shutdown | Shutdown | Shutdown | Shutdown |
+| POWER (≥3s hold) | Shutdown | Shutdown | Shutdown | Shutdown | Shutdown | Shutdown | Shutdown |
 
-**Wake from sleep:** Any button press wakes the device and resumes the previous state. The button's normal action is not performed on the wake press — it is consumed solely to wake.
+**Wake from sleep:** Any of PREV/NEXT/SELECT/BACK wakes the device and resumes the previous state (POWER is not a wake button — it only shuts down). The waking button's normal action is not performed on that press — it is consumed solely to wake.
 
 **Font preview:** Selecting the Font item in Settings opens a live preview screen. PREV/NEXT cycle through font sizes `[16, 18, 20, 22, 24, 28]` pt; SELECT toggles between Serif and Sans families. Changes are not applied until BACK is pressed, at which point the book is immediately re-paginated at the new settings, the page cache is cleared, and both the font size and font family are saved persistently.
 
@@ -793,13 +801,13 @@ The HTML pages are rendered from inline template strings (no external template f
 
 PiBook has two levels of power management:
 
-**Software sleep** (POWER short press):
-- The application moves to `State.SLEEP` and queues the sleep image to the display asynchronously (non-blocking)
-- Button polling continues — **any button press wakes the device**; the wake press is consumed and does not perform its normal action
+**Software sleep** (inactivity watchdog only — there is no manual sleep trigger):
+- A sleep watchdog thread monitors inactivity and moves the app to `State.SLEEP` after `sleep_timeout` seconds (**default: 300**; set to `0` in `settings.yaml` to disable auto-sleep), queuing the sleep image to the display asynchronously (non-blocking)
+- Button polling continues — **any of PREV/NEXT/SELECT/BACK wakes the device**; the wake press is consumed and does not perform its normal action. POWER does not wake — it only shuts down
 - The Pi CPU remains fully active; this is application-level sleep only, not a hardware suspend
-- A sleep watchdog thread monitors inactivity and triggers sleep automatically after `sleep_timeout` seconds (**default: 300**; set to `0` in `settings.yaml` to disable auto-sleep)
+- POWER intentionally has no short-press action: it used to toggle sleep, but that queued a sleep-screen refresh on button-down, which could still be draining the SPI bus when a continued hold crossed the shutdown threshold — racing `_shutdown()`'s own synchronous panel write on the same hardware handle. Removing the short-press path removed the race along with the now-redundant manual sleep toggle (power is cut for real via the EN/GND switch, see §2.4)
 
-**Full shutdown** (POWER long press ≥ 3 seconds):
+**Full shutdown** (POWER held ≥ 3 seconds):
 - Reading position is saved and open file handles are closed
 - The startup/home screen is rendered to the panel — the same image `_render_current_state()` shows for `State.HOME` — so the display already shows the right screen both while powered off and on the next boot
 - `sudo shutdown -h now` is called — the Pi halts cleanly via systemd's ordered service/mount teardown
@@ -970,8 +978,7 @@ python main.py
 | `e` | NEXT   |
 | `s` | SELECT |
 | `a` | BACK   |
-| `p` | POWER (short) |
-| `x` | POWER (long) |
+| `x` | POWER (shutdown) |
 
 `x` still exercises the full shutdown path (save state, close reader, paint the startup screen) but
 **does not actually run `sudo shutdown -h now`** unless a real UC8179 panel was detected —

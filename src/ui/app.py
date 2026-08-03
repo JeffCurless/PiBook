@@ -5,9 +5,9 @@ States:
   HOME → SETTINGS → FONT_PREVIEW
   HOME → SETTINGS → WIFI_SETUP
   READER → LIBRARY (back)
-  Any → SLEEP (power short, or watchdog if sleep_timeout > 0)
-  SLEEP → prev state (any button press)
-  Any → SHUTDOWN (power long)
+  Any → SLEEP (watchdog if sleep_timeout > 0)
+  SLEEP → prev state (any non-POWER button press)
+  Any → SHUTDOWN (power)
 """
 
 import logging
@@ -123,17 +123,16 @@ class App:
                 return
             self._handle_back()
 
-    def on_power_short(self) -> None:
-        """Handle POWER short press: wake the device if sleeping, otherwise put it to sleep."""
-        with self._lock:
-            if self._state == State.SLEEP:
-                self._wake()
-            else:
-                self._sleep()
-
     def on_power_long(self) -> None:
-        """Handle POWER long hold: initiate an immediate system shutdown."""
-        self._shutdown()
+        """Handle POWER hold (≥ hold_time): initiate an immediate system shutdown.
+
+        There is no short-press action on POWER — a physical EN/GND switch now
+        cuts power after the orderly shutdown completes, so a manual sleep
+        trigger isn't needed. (The auto-sleep watchdog still uses _sleep()/_wake()
+        after inactivity; any of the other four buttons wakes the device.)
+        """
+        with self._lock:
+            self._shutdown()
 
     # ------------------------------------------------------------------ state handlers
 
@@ -318,21 +317,16 @@ class App:
         self._goto_settings()
 
     def _open_book(self, book_id: int) -> None:
-        """Open a book by ID: restore saved font, load+paginate once, enter READER state."""
+        """Open a book by ID: load+paginate at the current font, enter READER state."""
         row = library_db.get_book(book_id)
         if not row:
             return
 
-        # Restore saved font settings BEFORE load() so pagination uses the right font.
-        # Previously this happened after load(), causing a second full pagination pass
-        # whenever the saved font differed from the current font (~14s extra on Pi Zero).
+        # Font size/family are app-wide settings (persisted to prefs.yaml whenever
+        # changed via Settings or the in-reader SELECT cycle) — every book opens at
+        # the current font, not whatever font happened to be active when this
+        # particular book was last closed. Only the page position is per-book.
         saved = library_db.get_reading_state(book_id)
-        if saved["font_size"] > 0 and saved["font_size"] != self._font_size:
-            self._font_size = saved["font_size"]
-            config.set("reader", "font_size", self._font_size)
-        if saved.get("font_family") and saved["font_family"] != self._font_family:
-            self._font_family = saved["font_family"]
-            config.set("reader", "font_family", self._font_family)
 
         # Close any currently open book
         if self._reader:
@@ -415,7 +409,6 @@ class App:
         img = renderer.render_home_screen(
             recent_title=last["title"] if last else "",
             web_ip=self._web_ip,
-            usb_mode=self._usb_mode,
             version=config.VERSION,
         )
         inky_driver.show(img)
