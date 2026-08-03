@@ -20,7 +20,7 @@ display:
                         # well above 8 MHz. Reduce to 4000000 or 2000000 if the display shows corruption.
 
 reader:
-  font_size: 18        # Default font size in points
+  font_size: 20        # Default font size in points
   font_family: "serif" # "serif" or "sans"
   line_spacing: 1.4    # Line height multiplier
   margin_x: 30         # Left/right margin in pixels
@@ -49,7 +49,7 @@ power:
 
 images:
   splash: "images/pibook.jpg"       # Displayed on startup/home screen (relative to project root, or absolute path)
-  sleep: "images/sleeping.jpg"      # Displayed when the device sleeps (relative to project root, or absolute path)
+  sleep:  "images/sleeping.jpg"     # Displayed when the device sleeps (relative to project root, or absolute path)
 
 logging:
-  debug: true                       # DEBUG enabled: button timing, display timing, and GPIO events are logged
+  debug: false                      # DEBUG enabled: button timing, display timing, and GPIO events are logged

@@ -177,6 +177,45 @@ their own hardware, not a code change. See `docs/readonly_os_setup.md` for the f
 
 ---
 
+### [036] POWER long-hold shutdown unreliable — raced the short-press sleep refresh
+
+**Severity:** High — shutdown could silently hang, leaving the Pi powered on after the EN/GND
+switch workflow expected an orderly halt to have already completed
+**Affects:** `src/ui/app.py` (`on_power_short`, `on_power_long`, `_shutdown()`), `src/input/buttons.py`
+**Status:** Fixed
+
+**Description:**
+The POWER button fired two independent gpiozero handlers: `when_pressed` (immediate, on button-down)
+called `on_power_short()` → `_sleep()`, which queues a full-refresh sleep image via `async_show()`
+onto the background `display` thread; `when_held` (after `hold_time`, default 3s, while still held)
+called `on_power_long()` → `_shutdown()`, which pushes the home/startup screen to the panel via the
+*synchronous* `inky_driver.show()` — a direct call into the same `_UC8179` driver object, bypassing
+the queue entirely. A full-refresh update takes several seconds, so a hold crossing the 3-second
+threshold reliably had the sleep refresh from `when_pressed` still in flight on the display thread
+when `_shutdown()`'s direct call started driving the SPI bus from the GPIO callback thread — two
+threads issuing hardware transactions on the same panel object at once, with no lock between them.
+Depending on timing this corrupted the transfer or hung waiting on the panel's BUSY line, and since
+`ButtonHandler._fire()` only logs exceptions (it never surfaces a hang), `_shutdown()` could simply
+never reach `subprocess.run(["sudo", "shutdown", "-h", "now"])`.
+
+**Resolution:** removed the short-press sleep/wake action entirely — a physical EN/GND switch (see
+`docs/hardware_wiring.md`, `ISSUES.md` [033]) now fully cuts power after the orderly shutdown
+completes, so a manual sleep toggle no longer served a purpose. POWER now only binds `when_held`;
+there is no competing display write racing `_shutdown()`'s panel access. The auto-sleep watchdog
+(`run_sleep_watchdog()`, inactivity-triggered) still uses `_sleep()`/`_wake()` unchanged, and any of
+the four navigation buttons still wakes the device — POWER is no longer a wake button, only a
+shutdown trigger.
+
+**Follow-on bug found once shutdown actually ran:** with the race fixed, `_shutdown()` executed far
+enough on hardware to hit a second, pre-existing bug — it called
+`renderer.render_home_screen(..., usb_mode=self._usb_mode, ...)`, but `App` never initialized
+`_usb_mode` (`AttributeError`) and `render_home_screen()` doesn't even accept a `usb_mode` parameter
+(the other call site, in `_render_current_state()`, correctly omits it). This dead argument had
+presumably never been reached before, since the display race meant `_shutdown()` rarely got this
+far. Removed the stray `usb_mode=self._usb_mode` argument.
+
+---
+
 ### [034] `_shutdown()` ran a real `sudo shutdown -h now` on a non-reader machine
 
 **Severity:** High — powered off a real machine unintentionally during development

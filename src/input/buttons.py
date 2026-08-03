@@ -1,7 +1,9 @@
 """GPIO button handler using gpiozero.
 
-Registers callbacks for all 5 physical buttons. The POWER button supports
-both short press (sleep/wake) and long press (shutdown).
+Registers callbacks for all 5 physical buttons. The POWER button only fires
+on a long hold (hold_time, default 3s) to trigger shutdown — there is no
+short-press action, so nothing else touches the panel while a shutdown is
+in flight. Power is then cut for real via a physical EN/GND switch.
 
 On non-Pi systems, falls back to a keyboard emulation mode for testing.
 
@@ -27,7 +29,6 @@ _PIN_MAP = {
     "NEXT":        config.BTN_NEXT,
     "SELECT":      config.BTN_SELECT,
     "BACK":        config.BTN_BACK,
-    "POWER-short": config.BTN_POWER,
     "POWER-long":  config.BTN_POWER,
 }
 
@@ -80,8 +81,7 @@ class ButtonHandler:
         self.on_next = None
         self.on_select = None
         self.on_back = None
-        self.on_power_short = None  # short press: sleep/wake
-        self.on_power_long = None   # long press: shutdown
+        self.on_power_long = None   # hold (≥ hold_time): shutdown
         self._running = False
         self._thread = None
 
@@ -104,7 +104,6 @@ class ButtonHandler:
             next_btn.when_pressed = self._fire(self.on_next,         "NEXT",        config.BTN_NEXT)
             sel_btn.when_pressed  = self._fire(self.on_select,       "SELECT",      config.BTN_SELECT)
             back_btn.when_pressed = self._fire(self.on_back,         "BACK",        config.BTN_BACK)
-            pwr_btn.when_pressed  = self._fire(self.on_power_short,  "POWER-short", config.BTN_POWER)
             pwr_btn.when_held     = self._fire(self.on_power_long,   "POWER-long",  config.BTN_POWER)
 
             # Keep references so GC doesn't collect them
@@ -157,7 +156,7 @@ class ButtonHandler:
         import sys
         import tty
         import termios
-        print("\n[Mock buttons] q=PREV e=NEXT s=SELECT a=BACK p=POWER-short x=POWER-long\n")
+        print("\n[Mock buttons] q=PREV e=NEXT s=SELECT a=BACK x=POWER (shutdown)\n")
         fd = sys.stdin.fileno()
         try:
             old = termios.tcgetattr(fd)
@@ -172,7 +171,6 @@ class ButtonHandler:
                 "e": (lambda: self.on_next,        "NEXT",        config.BTN_NEXT),
                 "s": (lambda: self.on_select,      "SELECT",      config.BTN_SELECT),
                 "a": (lambda: self.on_back,        "BACK",        config.BTN_BACK),
-                "p": (lambda: self.on_power_short, "POWER-short", config.BTN_POWER),
                 "x": (lambda: self.on_power_long,  "POWER-long",  config.BTN_POWER),
             }
             while self._running:
