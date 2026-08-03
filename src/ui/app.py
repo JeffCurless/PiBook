@@ -17,7 +17,7 @@ import time
 from enum import Enum, auto
 from typing import Optional
 
-from display import inky_driver, renderer
+from display import uc8179_driver, renderer
 from storage import library_db, page_cache
 from formats import get_reader
 from formats.base import BookReader, BookMeta
@@ -372,7 +372,7 @@ class App:
         self._prev_state = self._state
         self._state = State.SLEEP
         log.info("Entering sleep")
-        inky_driver.async_show(renderer.render_sleep_screen())
+        uc8179_driver.async_show(renderer.render_sleep_screen())
 
     def _wake(self) -> None:
         """Restore the state saved by _sleep() and refresh the display."""
@@ -396,7 +396,7 @@ class App:
         itself is cut manually via the PowerBoost 1000C's EN-GND switch (see
         docs/hardware_wiring.md); nothing here drives that pin.
 
-        The actual `sudo shutdown -h now` only runs if `inky_driver` detected a real
+        The actual `sudo shutdown -h now` only runs if `uc8179_driver` detected a real
         UC8179 panel at startup — otherwise this is a dev/mock run (possibly on a
         machine that is itself some other Raspberry Pi, not the reader hardware) and
         the OS-level shutdown is skipped so it doesn't power off the wrong machine.
@@ -411,8 +411,8 @@ class App:
             web_ip=self._web_ip,
             version=config.VERSION,
         )
-        inky_driver.show(img)
-        if inky_driver.is_mock():
+        uc8179_driver.show(img)
+        if uc8179_driver.is_mock():
             log.warning("No eInk panel detected (mock display) — skipping 'sudo shutdown -h now' "
                         "so this machine isn't powered off for real.")
         else:
@@ -495,7 +495,7 @@ class App:
 
         refresh_mode overrides config.DISPLAY_REFRESH_MODE for this update:
           "partial" — only changed pixels driven (cursor moves, small UI changes)
-          "fast"    — full frame with short LUT waveforms (~1.5 s, for page turns)
+          "fast"    — full frame with short LUT waveforms (~1.1 s, for page turns)
           None      — use config default (full refresh)
         """
         try:
@@ -504,7 +504,7 @@ class App:
             if img:
                 log.debug("Frame ready in %.1fms — queuing for display (mode=%s)",
                           (time.monotonic() - t0) * 1000, refresh_mode or "config")
-                inky_driver.async_show(img, mode=refresh_mode)
+                uc8179_driver.async_show(img, mode=refresh_mode)
                 self._start_prerender()
         except Exception as e:
             log.error("Display refresh error: %s", e)
@@ -569,7 +569,7 @@ class App:
                     )
                 page_cache.put(self._current_book_id, self._page_index, self._font_size, self._font_family, img)
 
-            packed = inky_driver.pack_image(img)
+            packed = uc8179_driver.pack_image(img)
             page_cache.put_packed(self._current_book_id, self._page_index, self._font_size, self._font_family, packed)
             return packed
 
@@ -658,7 +658,7 @@ class App:
                         continue
 
                 try:
-                    packed = inky_driver.pack_image(img)
+                    packed = uc8179_driver.pack_image(img)
                     page_cache.put_packed(book_id, candidate, font_size, font_family, packed)
                     log.debug("Pre-rendered page %d/%d (book_id=%d)", candidate + 1, total_pages, book_id)
                 except Exception as e:

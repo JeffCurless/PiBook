@@ -165,11 +165,11 @@ PiBook is a single Python application composed of six subsystems that communicat
   │machine) │ │/keyboard│ │              │ │              │
   └──┬──────┘ └─────────┘ └──────────────┘ └──────────────┘
      │
-     ├── ┌──────────────────────────────────────────┐
-     │   │            display/                      │
-     │   │  inky_driver.py  ←──→  renderer.py       │
-     │   │  (hardware I/O)        (PIL composition) │
-     │   └──────────────────────────────────────────┘
+     ├── ┌──────────────────────────────────────────────┐
+     │   │            display/                          │
+     │   │  uc8179_driver.py  ←──→  renderer.py         │
+     │   │  (hardware I/O)        (PIL composition)     │
+     │   └──────────────────────────────────────────────┘
      │
      └── ┌──────────────────────────────────────────┐
          │             formats/                     │
@@ -187,7 +187,7 @@ src/
 ├── config.py               Settings loader and constant exports
 │
 ├── display/
-│   ├── inky_driver.py      UC8179 eInk display driver (mock-safe)
+│   ├── uc8179_driver.py    UC8179 eInk display driver (mock-safe)
 │   └── renderer.py         Pure PIL rendering functions (no hardware dep.)
 │
 ├── formats/
@@ -232,7 +232,7 @@ PiBook runs four concurrent threads plus the main thread:
 
 All button callbacks acquire `App._lock` (a `threading.Lock`) before modifying application state or triggering a display refresh. This prevents race conditions between simultaneous button presses and the sleep watchdog.
 
-The display hardware push takes ~6.4s for a full refresh (~3.7s fast, ~1s partial — see §4.1). `inky_driver.async_show()` hands the prepared image off to a background `display` worker thread via a single-slot queue and returns immediately, so button callbacks are never blocked waiting for the ePaper panel to finish refreshing. If a new frame arrives before the previous one completes, the stale pending frame is silently dropped and replaced — only the most recent frame is ever shown.
+The display hardware push takes ~6.4s for a full refresh (~3.7s fast, ~1s partial — see §4.1). `uc8179_driver.async_show()` hands the prepared image off to a background `display` worker thread via a single-slot queue and returns immediately, so button callbacks are never blocked waiting for the ePaper panel to finish refreshing. If a new frame arrives before the previous one completes, the stale pending frame is silently dropped and replaced — only the most recent frame is ever shown.
 
 ---
 
@@ -242,7 +242,7 @@ The display hardware push takes ~6.4s for a full refresh (~3.7s fast, ~1s partia
 
 ePaper displays are fundamentally different from LCD or OLED screens. Understanding this shapes every design decision in the display system:
 
-- **1-bit monochrome.** The UC8179 is driven in black/white mode. The renderer produces RGB images using four color constants (BLACK, DARK_GRAY, LIGHT_GRAY, WHITE), which `inky_driver` converts to 1-bit via a grayscale threshold at 180: values ≥ 180 become white, values < 180 become black. DARK_GRAY (80) → black; LIGHT_GRAY (200) → white.
+- **1-bit monochrome.** The UC8179 is driven in black/white mode. The renderer produces RGB images using four color constants (BLACK, DARK_GRAY, LIGHT_GRAY, WHITE), which `uc8179_driver` converts to 1-bit via a grayscale threshold at 180: values ≥ 180 become white, values < 180 become black. DARK_GRAY (80) → black; LIGHT_GRAY (200) → white.
 - **Three refresh modes, hardware-validated.** `full` (~6.4s) does a complete clean refresh; `fast` (~3.7s) and `partial` (~1s) use custom LUT waveforms. `App` sends `mode="fast"` for in-book page turns and `mode="partial"` for list cursor moves automatically, regardless of the `display.refresh_mode` config value — that setting only controls state-transition refreshes (open book, menus, home). See `ISSUES.md` [019], [030], [031], [032].
 - **Persistent display.** The image remains visible indefinitely with zero power draw. This makes ePaper ideal for a device that shows the same page for minutes at a time.
 - **Temperature sensitivity.** Refresh times are rated at 25°C. Expect slower refreshes in cold environments.
@@ -269,7 +269,7 @@ App._render_current_state()        (selects the right renderer function)
       │         miss                                           │
       ▼                                                        │
 page_cache.get()                 (disk PNG cache — ~3ms decode)|
-      │        │ hit → inky_driver.pack_image()                │
+      │        │ hit → uc8179_driver.pack_image()                │
       │        │        (rotate + threshold + pack, cached)    │
       │        └───────────────────────────────────────────────┤
       │         miss                                           │
@@ -323,7 +323,7 @@ page_cache.put()                   (save PNG to disk)          │
 4. Stop when `y` would exceed `display_height − margin_bottom`
 5. Draw the status bar (book title left, page number right) and progress bar (filled black strip at bottom)
 
-**Color palette** — the renderer uses four RGB values. `inky_driver` converts the final image to 1-bit via threshold at 180, so the effective display mapping is:
+**Color palette** — the renderer uses four RGB values. `uc8179_driver` converts the final image to 1-bit via threshold at 180, so the effective display mapping is:
 
 ```python
 BLACK      = (0,   0,   0)    # body text, headers, progress bar fill → black
@@ -343,7 +343,7 @@ LIGHT_GRAY = (200, 200, 200)  # list selection highlight, progress bar bg → wh
 
 `src/storage/page_cache.py` stores rendered PIL Images as PNG files on the microSD card, keyed by a 12-character MD5 hash of `"{book_id}_{page_index}_{font_size}_{font_family}_{WIDTHxHEIGHT}"`. Including the display dimensions in the key means the cache auto-invalidates if the display is rotated or resized; including `font_family` means switching between serif and sans always produces a fresh render.
 
-**Two layers.** On top of the disk PNG cache, `page_cache` keeps an in-memory `OrderedDict` LRU (16 entries, ~0.75 MB max) of packed 1-bit display buffers (48 KB each) via `get_packed()`/`put_packed()`. `inky_driver.pack_image()` performs rotate + threshold + pack once; a memory hit hands display-ready bytes straight to SPI via `display_packed()` with zero image processing on the page-turn path. The disk PNG layer remains the persistent second tier — a memory miss falls back to PNG decode + pack (skipping the render), and only a full cache miss re-renders from the `BookReader`.
+**Two layers.** On top of the disk PNG cache, `page_cache` keeps an in-memory `OrderedDict` LRU (16 entries, ~0.75 MB max) of packed 1-bit display buffers (48 KB each) via `get_packed()`/`put_packed()`. `uc8179_driver.pack_image()` performs rotate + threshold + pack once; a memory hit hands display-ready bytes straight to SPI via `display_packed()` with zero image processing on the page-turn path. The disk PNG layer remains the persistent second tier — a memory miss falls back to PNG decode + pack (skipping the render), and only a full cache miss re-renders from the `BookReader`.
 
 **Why not skip the disk layer entirely?**
 
@@ -841,7 +841,7 @@ display:
                         # 1 MHz). Reduce to 4000000 or 2000000 if the display shows corruption.
 
 reader:
-  font_size: 18       # Default body font size in points
+  font_size: 20       # Default body font size in points
   font_family: serif  # Font family: "serif" or "sans"
   line_spacing: 1.4   # Line height multiplier (1.0 = no extra spacing)
   margin_x: 30        # Left and right text margin in pixels
@@ -873,12 +873,12 @@ images:
   sleep: images/sleeping.jpg     # Sleep screen image (scaled to fill display)
 
 logging:
-  debug: true         # Set false to reduce output to INFO only
+  debug: false        # When true, logs button timing, display timing, and GPIO events
 ```
 
-**Portrait mode:** The Adafruit 6396 hardware panel is landscape (800×480). PiBook renders pages at 480×800 (portrait), then rotates the image −90° inside `inky_driver` before sending it to the hardware. The `display.width`/`height` settings reflect the logical render canvas, not the physical panel dimensions.
+**Portrait mode:** The Adafruit 6396 hardware panel is landscape (800×480). PiBook renders pages at 480×800 (portrait), then rotates the image −90° inside `uc8179_driver` before sending it to the hardware. The `display.width`/`height` settings reflect the logical render canvas, not the physical panel dimensions.
 
-**`refresh_mode`:** Only `full` is confirmed working on this panel. `fast` and `partial` modes use register LUT waveforms that have not yet been validated on hardware — they produce display artifacts and are disabled by default. See `ISSUES.md` [019].
+**`refresh_mode`:** Controls only state-transition refreshes (open book, menus, home) — `full` by default. `fast` and `partial` use register LUT waveforms and are hardware-validated (see `ISSUES.md` [019], [030]–[032]); page turns always use `fast` and list cursor moves always use `partial`, regardless of this setting.
 
 ---
 
@@ -968,7 +968,7 @@ cd src
 python main.py
 ```
 
-**Mock display:** When UC8179 hardware is not detected, `inky_driver.show()` saves the rendered PIL Image to `/tmp/pibook_screen.png`. Open this file in any image viewer to inspect the rendered output. On systems with a live image viewer (e.g., `eog`, `feh --auto-reload`), you can watch the display update in real time.
+**Mock display:** When UC8179 hardware is not detected, `uc8179_driver.show()` saves the rendered PIL Image to `/tmp/pibook_screen.png`. Open this file in any image viewer to inspect the rendered output. On systems with a live image viewer (e.g., `eog`, `feh --auto-reload`), you can watch the display update in real time.
 
 **Mock buttons:** When `gpiozero` detects no GPIO hardware, `buttons.py` falls back to a raw keyboard reader:
 
@@ -982,7 +982,7 @@ python main.py
 
 `x` still exercises the full shutdown path (save state, close reader, paint the startup screen) but
 **does not actually run `sudo shutdown -h now`** unless a real UC8179 panel was detected —
-`inky_driver.is_mock()` gates it, specifically so testing on a development machine (including one
+`uc8179_driver.is_mock()` gates it, specifically so testing on a development machine (including one
 that happens to be a Raspberry Pi itself) never powers it off for real. See `ISSUES.md` [034].
 
 The keyboard reader uses `tty.setraw()` for single-keypress input without Enter. Press `Ctrl+C` to exit.
@@ -1056,7 +1056,7 @@ PiBook/
     │
     ├── display/
     │   ├── __init__.py
-    │   ├── inky_driver.py          UC8179 eInk display driver (mock-safe)
+    │   ├── uc8179_driver.py        UC8179 eInk display driver (mock-safe)
     │   └── renderer.py             Pure PIL page composition functions
     │
     ├── formats/

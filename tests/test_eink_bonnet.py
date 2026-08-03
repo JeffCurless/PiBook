@@ -56,12 +56,12 @@ def test_imports():
 def test_init():
     print("\n[2] Display initialization (RST + UC8179 power-on sequence)")
     try:
-        from display import inky_driver
-        if inky_driver._MOCK:
+        from display import uc8179_driver
+        if uc8179_driver._MOCK:
             raise RuntimeError(
-                "inky_driver is in mock mode — hardware init failed at import time"
+                "uc8179_driver is in mock mode — hardware init failed at import time"
             )
-        display = inky_driver._display
+        display = uc8179_driver._display
         _pass(f"UC8179 initialized: {display.width}x{display.height}")
         return display
     except Exception as e:
@@ -209,7 +209,7 @@ if __name__ == "__main__":
         sys.exit(1)
 
     # Show hardware/mock status immediately so we know where we stand
-    from display import inky_driver as _drv
+    from display import uc8179_driver as _drv
     print(f"\n  Mock mode : {_drv._MOCK}")
     print(f"  _display  : {_drv._display!r}")
     if _drv._MOCK:
