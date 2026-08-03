@@ -93,7 +93,7 @@ The Raspberry Pi Zero 2 W runs a full 64-bit ARM Linux OS with 512 MB of RAM and
 | NEXT   | GPIO 6   | Pin 31       | Pin 34            |
 | SELECT | GPIO 16  | Pin 36       | Pin 34            |
 | BACK   | GPIO 24  | Pin 18       | Pin 25            |
-| POWER  | GPIO 26  | Pin 37       | Pin 39            |
+| POWER  | GPIO 15  | Pin 10       | Pin 9             |
 
 All pin assignments are overridable via `config/settings.yaml`.
 
@@ -853,7 +853,7 @@ buttons:
   next: 6             # BCM GPIO pin for NEXT button
   select: 16          # BCM GPIO pin for SELECT button
   back: 24            # BCM GPIO pin for BACK button
-  power: 26           # BCM GPIO pin for POWER button
+  power: 15           # BCM GPIO pin for POWER button
   debounce: 0.05      # Debounce time in seconds
   hold_time: 3.0      # Hold duration in seconds to trigger long-press
 

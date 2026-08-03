@@ -32,7 +32,7 @@ buttons:
   next: 6
   select: 16
   back: 24
-  power: 26
+  power: 15
   debounce: 0.05       # Seconds
   hold_time: 3.0       # Seconds for long-press (power off)
 

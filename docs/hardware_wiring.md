@@ -7,7 +7,7 @@
                        GPIO2  (3) (4)  5V
                        GPIO3  (5) (6)  GND
                        GPIO4  (7) (8)  GPIO14
-                         GND  (9) (10) GPIO15
+                         GND  (9) (10) GPIO15  ← POWER button
                       GPIO17 (11) (12) GPIO18  ← BUSY (display)
                       GPIO27 (13) (14) GND     ← RST (display)
                       GPIO22 (15) (16) GPIO23  ← DC (display)
@@ -21,7 +21,7 @@
                        GPIO6 (31) (32) GPIO12  ← NEXT button
                       GPIO13 (33) (34) GND
                       GPIO19 (35) (36) GPIO16  ← SELECT button
-                      GPIO26 (37) (38) GPIO20  ← POWER button
+                      GPIO26 (37) (38) GPIO20
                          GND (39) (40) GPIO21
 ```
 
@@ -36,7 +36,7 @@ resistors in gpiozero are used, so no external resistors are needed.
 | NEXT   | GPIO6   | Pin 31       | GND (Pin 34) |
 | SELECT | GPIO16  | Pin 36       | GND (Pin 34) |
 | BACK   | GPIO24  | Pin 18       | GND (Pin 25) |
-| POWER  | GPIO26  | Pin 37       | GND (Pin 39) |
+| POWER  | GPIO15  | Pin 10       | GND (Pin 9) |
 
 ## UC8179 Display Connection
 
