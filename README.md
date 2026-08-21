@@ -72,9 +72,9 @@ PiBook exists to answer a simple question: why should a device that reads text f
 |-----------|-----|-------|------|
 | Raspberry Pi Zero 2 W | 1 | Main board — 512 MB RAM, quad-core Arm Cortex-A53, built-in 802.11n WiFi | [raspberrypi.com](https://www.raspberrypi.com/products/raspberry-pi-zero-2-w/) |
 | MicroSD card | 1 | For Raspberry Pi OS Lite (64-bit); 8 GB+ recommended | — |
-| Adafruit 6396 — 7.5" 800×480 Monochrome eInk display (UC8179 chipset) | 1 | Bare display, 24-pin 0.5mm FPC connector | [adafruit.com/product/6396](https://www.adafruit.com/product/6396) |
-| Passive 24-pin, 0.5mm-pitch FPC breakout board | 1 | Maps FPC pins 1:1 to a standard header for jumper wiring; exact model not pinned to a specific SKU — verify FPC contact side (Type‑A vs Type‑B) matches the panel before buying | — |
-| Female-to-female jumper wires | ~10 | RPi GPIO header → FPC breakout and buttons | [adafruit.com/product/1951](https://www.adafruit.com/product/1951) |
+| Adafruit 6396 — 7.5" 800×480 Monochrome eInk display (UC8179 chipset) | 1 | Bare display, 24-pin 0.5mm FPC connector; connects directly to the Bonnet's onboard FPC connector | [adafruit.com/product/6396](https://www.adafruit.com/product/6396) |
+| Adafruit E-Ink Bonnet 6418 | 1 | Plugs directly onto the Pi's 2×20 GPIO header — no passive FPC breakout or loose jumper wires needed for the display. Fixed SPI/DC/RST/BUSY pin assignments match `config/settings.yaml` | [adafruit.com/product/6418](https://www.adafruit.com/product/6418) |
+| Female-to-female jumper wires | ~10 | RPi GPIO header → buttons | [adafruit.com/product/1951](https://www.adafruit.com/product/1951) |
 | Tactile push buttons | 5 | PREV, NEXT, SELECT, BACK, POWER | [adafruit.com/product/367](https://www.adafruit.com/product/367) |
 | Adafruit PowerBoost 1000C (product 2465) | 1 | TPS61090 boost converter (5.2V, 1A+) + MCP73871 load-sharing LiPo charger | [adafruit.com/product/2465](https://www.adafruit.com/product/2465) |
 | Single-cell 3.7V LiPo battery, JST-PH connector | 1 | 2500 mAh recommended (~6.7–11h runtime, see §2.3) | [adafruit.com/product/328](https://www.adafruit.com/product/328) |

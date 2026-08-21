@@ -8,13 +8,13 @@
                        GPIO3  (5) (6)  GND
                        GPIO4  (7) (8)  GPIO14
                          GND  (9) (10) GPIO15  ← POWER button
-                      GPIO17 (11) (12) GPIO18  ← BUSY (display)
-                      GPIO27 (13) (14) GND     ← RST (display)
-                      GPIO22 (15) (16) GPIO23  ← DC (display)
+                      GPIO17 (11) (12) GPIO18  ← BUSY (Bonnet fixed)
+                      GPIO27 (13) (14) GND     ← RST  (Bonnet fixed)
+                      GPIO22 (15) (16) GPIO23  ← DC   (Bonnet fixed)
                          3V3 (17) (18) GPIO24  ← BACK button
-                      GPIO10 (19) (20) GND     ← MOSI (display)
-                       GPIO9 (21) (22) GPIO25
-                      GPIO11 (23) (24) GPIO8   ← SCLK / CS (display)
+                      GPIO10 (19) (20) GND     ← MOSI (Bonnet fixed)
+                       GPIO9 (21) (22) GPIO25  ← MISO (Bonnet fixed, unused)
+                      GPIO11 (23) (24) GPIO8   ← SCLK / CS (Bonnet fixed)
                          GND (25) (26) GPIO7
                        GPIO0 (27) (28) GPIO1
                        GPIO5 (29) (30) GND     ← PREV button
@@ -40,34 +40,33 @@ resistors in gpiozero are used, so no external resistors are needed.
 
 ## UC8179 Display Connection
 
-Connect the Adafruit 6396 7.5" eInk panel via a passive 24-pin 0.5mm FPC breakout
-board using female-to-female jumper wires from the RPi GPIO header.
+The [Adafruit E-Ink Bonnet 6418](https://www.adafruit.com/product/6418) plugs directly onto
+the Pi's 2×20 GPIO header — no passive FPC breakout board or loose jumper wires are needed
+for the display. The Bonnet has its own onboard 24-pin FPC connector; connect the Adafruit
+6396 7.5" eInk panel (UC8179 chipset) to it directly with the panel's ribbon cable.
 
-FPC pin numbers are from the Adafruit 6396 datasheet (ZJY800480-075AAAMFGN).
-The passive breakout maps FPC pins 1:1 to numbered header positions.
+The Bonnet's SPI/control pins are fixed by its hardware design and are not user-configurable.
+They match the defaults in `config/settings.yaml`'s `display.cs_pin`/`dc_pin`/`reset_pin`/
+`busy_pin` (those settings document the fixed assignment — they don't reconfigure it):
 
-| Signal | RPi GPIO | RPi Physical Pin | Breakout / FPC Pin | FPC Signal Name |
-|--------|----------|------------------|--------------------|-----------------|
-| VCC    | —        | Pin 1  (3.3V)    | Pin 16             | VCI             |
-| VDDIO  | —        | Pin 1  (3.3V)    | Pin 15             | VDDIO           |
-| GND    | —        | Pin 6  (GND)     | Pin 17             | VSS             |
-| BS1    | —        | Pin 6  (GND) †   | Pin  8             | BS1             |
-| RST    | GPIO27   | Pin 13           | Pin 10             | RES             |
-| BUSY   | GPIO17   | Pin 11           | Pin  9             | BUSY            |
-| MOSI   | GPIO10   | Pin 19           | Pin 14             | SDA             |
-| DC     | GPIO22   | Pin 15           | Pin 11             | D/C             |
-| SCLK   | GPIO11   | Pin 23           | Pin 13             | SCL             |
-| CS     | GPIO8    | Pin 24           | Pin 12             | CS              |
-
-† BS1 selects SPI mode when pulled LOW — wire directly to GND (RPi Pin 6).
+| Signal | RPi GPIO | RPi Physical Pin |
+|--------|----------|-------------------|
+| CS     | GPIO8    | Pin 24            |
+| DC     | GPIO22   | Pin 15            |
+| RST    | GPIO27   | Pin 13            |
+| BUSY   | GPIO17   | Pin 11            |
+| MOSI   | GPIO10   | Pin 19            |
+| SCLK   | GPIO11   | Pin 23            |
+| MISO   | GPIO9    | Pin 21 (unused — eInk displays are write-only) |
 
 **Notes:**
-- GPIO pins are chosen to avoid conflicts with button GPIOs (5, 6, 16, 24, 15).
-- MISO is not wired — eInk displays are write-only. Do not use 5V.
-- FPC pins 1–7 (NC/internal) and 18–24 (VDD/VPP/VSH1/VGH/VSL/VGL/VCOM) are internal panel
-  power rails driven by the UC8179's onboard DC-DC — leave unconnected.
-- Connection path: RPi GPIO header → female-to-female jumpers → passive FPC breakout → 24-pin FPC cable → Adafruit 6396 panel.
-- Verify FPC cable contact side (Type-A vs Type-B) matches the breakout before connecting. Reversing the FPC can damage the display.
+- These pins are dictated by the Bonnet 6418's own hardware and don't need (or support) rewiring.
+- They don't conflict with the button GPIOs (5, 6, 16, 24, 15).
+- The Bonnet also breaks out a STEMMA QT/Qwiic I2C port and has its own onboard buttons —
+  PiBook doesn't use either; the project's 5 physical buttons are wired separately to their
+  own GPIO pins (see Button Wiring above).
+- Verify the FPC cable's contact side (Type-A vs Type-B) matches the Bonnet's connector
+  before inserting it. Reversing the FPC can damage the display.
 
 ## Battery Power — Adafruit PowerBoost 1000C
 
@@ -136,8 +135,8 @@ nothing but the mechanical switch position ever holds `EN` low. See `ISSUES.md` 
 
 1. Install Raspberry Pi OS Lite (64-bit) on microSD.
 2. Enable SPI via `raspi-config` (Interface Options → SPI → Enable) or `setup.sh`.
-3. Wire female-to-female jumpers from RPi GPIO header to passive FPC breakout per the UC8179 Display Connection table above.
-4. Connect 24-pin FPC cable from breakout to Adafruit 6396 display panel.
+3. Plug the Adafruit E-Ink Bonnet 6418 onto the Pi's 2×20 GPIO header.
+4. Connect the Adafruit 6396 display panel to the Bonnet's onboard 24-pin FPC connector with its ribbon cable.
 5. Connect button wires directly to RPi GPIO pins per the Button Wiring table above.
 6. Wire the PowerBoost 1000C to the Pi's 5V/GND header pins, connect the battery to its JST
    connector, attach a charging cable to its micro-USB jack, and wire the power cutoff switch

@@ -69,8 +69,8 @@ Open a browser to `http://pibook.local:8080` and upload an EPUB or PDF.
 
 ### Display not updating
 - Check SPI is enabled: `ls /dev/spi*` should show devices.
-- Check all jumper wire connections to the FPC breakout are secure (see `docs/hardware_wiring.md`).
-- Verify BS1 (FPC pin 8) is wired to GND — if floating, the display may not respond.
+- Check the Adafruit E-Ink Bonnet 6418 is fully seated on the GPIO header (see `docs/hardware_wiring.md`).
+- Check the eInk panel's FPC ribbon cable is fully seated in the Bonnet's connector and the correct side is facing in.
 - Check `journalctl -u pibook -n 50` for errors.
 
 ### Buttons not responding
