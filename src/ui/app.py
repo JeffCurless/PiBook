@@ -339,6 +339,11 @@ class App:
             self._meta = self._reader.load(book_id)
         except Exception as e:
             log.error("Failed to open book id=%d: %s", book_id, e)
+            # load() may have opened a file/zip handle before failing — release it
+            # rather than leaving it referenced (and open) until the next book opens.
+            if self._reader:
+                self._reader.close()
+                self._reader = None
             return
 
         self._current_book_id = book_id
@@ -479,6 +484,10 @@ class App:
             )
         except Exception as e:
             log.error("Failed to re-paginate book: %s", e)
+            # load() may have opened a file/zip handle before failing — close it
+            # explicitly rather than just dropping the reference.
+            if self._reader:
+                self._reader.close()
             self._reader = None
 
     # ------------------------------------------------------------------ display

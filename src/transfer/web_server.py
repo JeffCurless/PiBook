@@ -328,14 +328,14 @@ setStatus('Enter an SSID or select a saved network below.', 'info');
 
 def _get_local_ip() -> str:
     """Return the host's outbound IPv4 address via a dummy UDP socket to 8.8.8.8."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         s.connect(("8.8.8.8", 80))
-        ip = s.getsockname()[0]
-        s.close()
-        return ip
+        return s.getsockname()[0]
     except Exception:
         return "127.0.0.1"
+    finally:
+        s.close()
 
 
 def create_app(

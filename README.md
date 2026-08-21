@@ -8,10 +8,9 @@
 
 1. [Project Goals](#1-project-goals)
 2. [Hardware Design](#2-hardware-design)
-   - 2.1 [Component Selection Rationale](#21-component-selection-rationale)
-   - 2.2 [Bill of Materials](#22-bill-of-materials)
-   - 2.3 [GPIO Pinout and Button Wiring](#23-gpio-pinout-and-button-wiring)
-   - 2.4 [Power System](#24-power-system)
+   - 2.1 [Bill of Materials](#21-bill-of-materials)
+   - 2.2 [GPIO Pinout and Button Wiring](#22-gpio-pinout-and-button-wiring)
+   - 2.3 [Power System](#23-power-system)
 3. [Software Architecture](#3-software-architecture)
    - 3.1 [System Overview](#31-system-overview)
    - 3.2 [Module Map](#32-module-map)
@@ -67,23 +66,24 @@ PiBook exists to answer a simple question: why should a device that reads text f
 
 ## 2. Hardware Design
 
-### 2.1 Component Selection Rationale
+### 2.1 Bill of Materials
 
-**Why Raspberry Pi Zero 2 W and not the Pico?**
+| Component | Qty | Notes | Link |
+|-----------|-----|-------|------|
+| Raspberry Pi Zero 2 W | 1 | Main board — 512 MB RAM, quad-core Arm Cortex-A53, built-in 802.11n WiFi | [raspberrypi.com](https://www.raspberrypi.com/products/raspberry-pi-zero-2-w/) |
+| MicroSD card | 1 | For Raspberry Pi OS Lite (64-bit); 8 GB+ recommended | — |
+| Adafruit 6396 — 7.5" 800×480 Monochrome eInk display (UC8179 chipset) | 1 | Bare display, 24-pin 0.5mm FPC connector | [adafruit.com/product/6396](https://www.adafruit.com/product/6396) |
+| Passive 24-pin, 0.5mm-pitch FPC breakout board | 1 | Maps FPC pins 1:1 to a standard header for jumper wiring; exact model not pinned to a specific SKU — verify FPC contact side (Type‑A vs Type‑B) matches the panel before buying | — |
+| Female-to-female jumper wires | ~10 | RPi GPIO header → FPC breakout and buttons | [adafruit.com/product/1951](https://www.adafruit.com/product/1951) |
+| Tactile push buttons | 5 | PREV, NEXT, SELECT, BACK, POWER | [adafruit.com/product/367](https://www.adafruit.com/product/367) |
+| Adafruit PowerBoost 1000C (product 2465) | 1 | TPS61090 boost converter (5.2V, 1A+) + MCP73871 load-sharing LiPo charger | [adafruit.com/product/2465](https://www.adafruit.com/product/2465) |
+| Single-cell 3.7V LiPo battery, JST-PH connector | 1 | 2500 mAh recommended (~6.7–11h runtime, see §2.3) | [adafruit.com/product/328](https://www.adafruit.com/product/328) |
+| SPDT toggle/slide switch | 1 | Manual power cutoff, wired between PowerBoost `EN` and `GND` (see §2.3, `docs/hardware_wiring.md`) | [adafruit.com/product/805](https://www.adafruit.com/product/805) (breadboard-friendly slide) or [adafruit.com/product/3221](https://www.adafruit.com/product/3221) (panel-mount toggle) |
+| Micro-USB cable | 1 | Charging cable into the PowerBoost's own micro-USB jack (independent of the Pi's USB port) | — |
 
-The Raspberry Pi Pico is a microcontroller with 264 KB of RAM and a MicroPython runtime. While it can drive an ePaper display, it cannot:
+Software: Raspberry Pi OS Lite (64-bit) — [raspberrypi.com/software](https://www.raspberrypi.com/software/operating-systems/). Python package dependencies are listed in `requirements.txt` and installed by `setup.sh`.
 
-- Run a full Linux OS
-- Parse EPUB, PDF, or MOBI files (which require megabytes of RAM and complex libraries)
-- Run a WiFi web server
-
-The Raspberry Pi Zero 2 W runs a full 64-bit ARM Linux OS with 512 MB of RAM and built-in 802.11n WiFi. It is the minimum viable platform for a feature-complete eReader.
-
-### 2.2 Bill of Materials
-
-*(To be documented)*
-
-### 2.3 GPIO Pinout and Button Wiring
+### 2.2 GPIO Pinout and Button Wiring
 
 **Button assignments:**
 
@@ -97,7 +97,7 @@ The Raspberry Pi Zero 2 W runs a full 64-bit ARM Linux OS with 512 MB of RAM and
 
 All pin assignments are overridable via `config/settings.yaml`.
 
-### 2.4 Power System
+### 2.3 Power System
 
 The **Adafruit PowerBoost 1000C** (product 2465) is the battery power solution: a TPS61090 boost
 converter (5.2V, 1A+) paired with an MCP73871 load-sharing charger, wired to the Pi's 5V/GND
@@ -225,14 +225,14 @@ PiBook runs four concurrent threads plus the main thread:
 | Thread | Name | Responsibility |
 |--------|------|---------------|
 | Main | `MainThread` | Blocks on `threading.Event().wait()` after startup |
-| Display worker | `display` | Dequeues prepared images and drives the UC8179 hardware (~6.4s full refresh, ~3.7s fast, ~1s partial) |
+| Display worker | `display` | Dequeues prepared images and drives the UC8179 hardware (~6.4s full refresh, ~1.1s fast, ~1s partial) |
 | Web server | `web-server` | Flask development server on port 8080 |
 | Sleep watchdog | `sleep-watchdog` | Polls for inactivity, triggers auto-sleep |
 | GPIO (gpiozero) | internal | gpiozero manages its own event threads per button |
 
 All button callbacks acquire `App._lock` (a `threading.Lock`) before modifying application state or triggering a display refresh. This prevents race conditions between simultaneous button presses and the sleep watchdog.
 
-The display hardware push takes ~6.4s for a full refresh (~3.7s fast, ~1s partial — see §4.1). `uc8179_driver.async_show()` hands the prepared image off to a background `display` worker thread via a single-slot queue and returns immediately, so button callbacks are never blocked waiting for the ePaper panel to finish refreshing. If a new frame arrives before the previous one completes, the stale pending frame is silently dropped and replaced — only the most recent frame is ever shown.
+The display hardware push takes ~6.4s for a full refresh (~1.1s fast, ~1s partial — see §4.1). `uc8179_driver.async_show()` hands the prepared image off to a background `display` worker thread via a single-slot queue and returns immediately, so button callbacks are never blocked waiting for the ePaper panel to finish refreshing. If a new frame arrives before the previous one completes, the stale pending frame is silently dropped and replaced — only the most recent frame is ever shown.
 
 ---
 
@@ -243,7 +243,7 @@ The display hardware push takes ~6.4s for a full refresh (~3.7s fast, ~1s partia
 ePaper displays are fundamentally different from LCD or OLED screens. Understanding this shapes every design decision in the display system:
 
 - **1-bit monochrome.** The UC8179 is driven in black/white mode. The renderer produces RGB images using four color constants (BLACK, DARK_GRAY, LIGHT_GRAY, WHITE), which `uc8179_driver` converts to 1-bit via a grayscale threshold at 180: values ≥ 180 become white, values < 180 become black. DARK_GRAY (80) → black; LIGHT_GRAY (200) → white.
-- **Three refresh modes, hardware-validated.** `full` (~6.4s) does a complete clean refresh; `fast` (~3.7s) and `partial` (~1s) use custom LUT waveforms. `App` sends `mode="fast"` for in-book page turns and `mode="partial"` for list cursor moves automatically, regardless of the `display.refresh_mode` config value — that setting only controls state-transition refreshes (open book, menus, home). See `ISSUES.md` [019], [030], [031], [032].
+- **Three refresh modes, hardware-validated.** `full` (~6.4s) does a complete clean refresh; `fast` (~1.1s) and `partial` (~1s) use custom LUT waveforms. `App` sends `mode="fast"` for in-book page turns and `mode="partial"` for list cursor moves automatically, regardless of the `display.refresh_mode` config value — that setting only controls state-transition refreshes (open book, menus, home). See `ISSUES.md` [019], [030], [031], [032].
 - **Persistent display.** The image remains visible indefinitely with zero power draw. This makes ePaper ideal for a device that shows the same page for minutes at a time.
 - **Temperature sensitivity.** Refresh times are rated at 25°C. Expect slower refreshes in cold environments.
 
@@ -489,7 +489,7 @@ Each state owns a slice of the App's instance state:
 | WIFI_SETUP | `_wifi_mode`, `_wifi_ssid`, `_wifi_ip`, `_wifi_password` |
 | SLEEP | `_prev_state` (to restore on wake) |
 
-**Thread safety:** Every public button callback (`on_prev`, `on_next`, `on_select`, `on_back`) acquires `self._lock` before calling the private `_handle_*` method. `on_power_short` and `on_power_long` also acquire the lock. This makes the state machine safe to call from gpiozero's internal event threads.
+**Thread safety:** Every public button callback (`on_prev`, `on_next`, `on_select`, `on_back`) acquires `self._lock` before calling the private `_handle_*` method. `on_power_long` also acquires the lock. This makes the state machine safe to call from gpiozero's internal event threads.
 
 ### 6.2 Screen Designs
 
@@ -744,12 +744,14 @@ Scanning is triggered at three points:
 
 ### 7.3 Reading Position Persistence
 
-Reading position and font settings are saved together in `reading_state`:
+Reading position and font settings are saved together in `reading_state`, at four durability points rather than on every page turn — `_handle_prev()`/`_handle_next()` no longer write to SQLite on each button press (see `ISSUES.md` [024]):
 
-- Saved on **every page turn** (forward or backward)
+- Saved when **entering sleep** (auto-sleep or the watchdog), so an idle device never loses position
 - Saved when **closing a book** (navigating back to library)
+- Saved when **font size or family changes** (before re-paginating)
 - Saved on **shutdown** (via the shutdown handler)
-- Saved when **font size changes** (before re-paginating)
+
+A hard power loss mid-session loses at most the position since the last of these events.
 
 On book open, `get_reading_state(book_id)` returns `page_index`, `font_size`, and `font_family`. If non-zero/non-empty values are stored, they override the global defaults and the book is re-paginated at those settings before displaying. This means each book can be read at a different size and family, and the preferences are remembered indefinitely.
 
@@ -805,13 +807,13 @@ PiBook has two levels of power management:
 - A sleep watchdog thread monitors inactivity and moves the app to `State.SLEEP` after `sleep_timeout` seconds (**default: 300**; set to `0` in `settings.yaml` to disable auto-sleep), queuing the sleep image to the display asynchronously (non-blocking)
 - Button polling continues — **any of PREV/NEXT/SELECT/BACK wakes the device**; the wake press is consumed and does not perform its normal action. POWER does not wake — it only shuts down
 - The Pi CPU remains fully active; this is application-level sleep only, not a hardware suspend
-- POWER intentionally has no short-press action: it used to toggle sleep, but that queued a sleep-screen refresh on button-down, which could still be draining the SPI bus when a continued hold crossed the shutdown threshold — racing `_shutdown()`'s own synchronous panel write on the same hardware handle. Removing the short-press path removed the race along with the now-redundant manual sleep toggle (power is cut for real via the EN/GND switch, see §2.4)
+- POWER intentionally has no short-press action: it used to toggle sleep, but that queued a sleep-screen refresh on button-down, which could still be draining the SPI bus when a continued hold crossed the shutdown threshold — racing `_shutdown()`'s own synchronous panel write on the same hardware handle. Removing the short-press path removed the race along with the now-redundant manual sleep toggle (power is cut for real via the EN/GND switch, see §2.3)
 
 **Full shutdown** (POWER held ≥ 3 seconds):
 - Reading position is saved and open file handles are closed
 - The startup/home screen is rendered to the panel — the same image `_render_current_state()` shows for `State.HOME` — so the display already shows the right screen both while powered off and on the next boot
 - `sudo shutdown -h now` is called — the Pi halts cleanly via systemd's ordered service/mount teardown
-- Battery power itself is **not** cut automatically — the PowerBoost 1000C does not auto-cut power on halt, and a GPIO can't hold its `EN` pin low once the Pi has lost power (it would just reboot itself). Cutting power and restarting is a manual flip of the physical `EN`/`GND` switch described in §2.4 and `docs/hardware_wiring.md` (see `ISSUES.md` [033])
+- Battery power itself is **not** cut automatically — the PowerBoost 1000C does not auto-cut power on halt, and a GPIO can't hold its `EN` pin low once the Pi has lost power (it would just reboot itself). Cutting power and restarting is a manual flip of the physical `EN`/`GND` switch described in §2.3 and `docs/hardware_wiring.md` (see `ISSUES.md` [033])
 
 **Auto-sleep watchdog** runs in a daemon thread, waking every 10 seconds to check `time.monotonic() - last_activity`. Any button press resets `last_activity`. The watchdog does not fire while already in `State.SLEEP`.
 
@@ -830,7 +832,7 @@ display:
   dc_pin: 22            # BCM GPIO for D/C        (Bonnet fixed — GPIO22 / RPi pin 15)
   reset_pin: 27         # BCM GPIO for RST        (Bonnet fixed — GPIO27 / RPi pin 13)
   busy_pin: 17          # BCM GPIO for BUSY       (Bonnet fixed — GPIO17 / RPi pin 11)
-  refresh_mode: full    # "full" (~6.4s) | "fast" (~3.7s) | "partial" (~1s for small changes)
+  refresh_mode: full    # "full" (~6.4s) | "fast" (~1.1s) | "partial" (~1s for small changes)
                         # Page turns use "fast" and list cursor moves use "partial"
                         # automatically, regardless of this setting — it only controls
                         # state-transition refreshes (open book, menus, home).
@@ -942,7 +944,7 @@ journalctl -u pibook -n 100       # Last 100 log lines
 ### 11.4 Read-Only OS (Optional)
 
 For an appliance-style install where the OS partition is protected from corruption if the
-device's physical power-cutoff switch (§2.4, §9) is ever flipped mid-write, PiBook's root
+device's physical power-cutoff switch (§2.3, §9) is ever flipped mid-write, PiBook's root
 filesystem can be converted to read-only with book storage, the library database, page cache, and
 font preferences moved onto a separate, always-writable data partition on the same microSD card.
 NetworkManager's WiFi profiles are relocated the same way so the device keeps reconnecting
@@ -1025,7 +1027,8 @@ PiBook/
 │
 ├── docs/
 │   ├── hardware_wiring.md          GPIO pinout, button wiring, assembly notes
-│   └── setup_guide.md              Step-by-step Pi OS and software setup
+│   ├── setup_guide.md              Step-by-step Pi OS and software setup
+│   └── readonly_os_setup.md        Optional read-only root filesystem + data partition setup
 │
 ├── images/                         Display images (splash, sleep)
 │   ├── pibook.jpg                  Home screen splash image (480×580 px ideal); also shown on shutdown
@@ -1163,7 +1166,7 @@ Set `power.sleep_timeout: 0` in `config/settings.yaml`.
 
 **Current limitations:**
 
-- **Shutdown power cutoff is manual.** The PowerBoost 1000C has no auto-detect-halt cutoff, and a GPIO can't hold `EN` low once the Pi has actually lost power (it would just reboot itself). PiBook wires a physical `EN`/`GND` switch instead — flip it after the orderly shutdown completes to fully cut power, flip it back to restart. See §2.4, `docs/hardware_wiring.md`, and `ISSUES.md` [033].
+- **Shutdown power cutoff is manual.** The PowerBoost 1000C has no auto-detect-halt cutoff, and a GPIO can't hold `EN` low once the Pi has actually lost power (it would just reboot itself). PiBook wires a physical `EN`/`GND` switch instead — flip it after the orderly shutdown completes to fully cut power, flip it back to restart. See §2.3, `docs/hardware_wiring.md`, and `ISSUES.md` [033].
 - **Temperature sensitivity.** UC8179 refresh times are rated at 25°C. In cold environments (below ~10°C) refreshes may take significantly longer.
 - **MOBI/AZW DRM.** Files purchased from Amazon with DRM enabled cannot be opened. Only DRM-free MOBI/AZW files are supported.
 - **Book loading time.** Opening a book at a font size/family combination it hasn't been read at before requires paginating the full text, which takes 5–10 seconds on a Zero 2 W. The display shows the previous screen during this time. (Struct cache misses re-parse; see `ISSUES.md` [022] for the disk-JSON-on-every-hit issue even on cache hits.)
