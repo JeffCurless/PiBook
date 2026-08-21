@@ -231,7 +231,8 @@ class _UC8179:
         # 7+8. DRF + BUSY wait.  Not _epd.update()/busy_wait(): update() sleeps
         # a fixed 0.1 s before waiting, busy_wait() polls at 0.1 s granularity
         # and always sleeps another 0.2 s after BUSY clears — ~0.5 s of slop
-        # around a ~0.35 s fast waveform, and calling both waited twice.
+        # around the actual fast waveform (measured ~880 ms, see [032]), and
+        # calling both waited twice.
         # No power_down here — the panel stays powered so the next page turn
         # skips power_up/init.
         self._refresh_and_wait()

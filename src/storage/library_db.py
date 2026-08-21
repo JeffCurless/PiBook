@@ -4,6 +4,7 @@ Stores book metadata, reading positions, and supports scanning the books
 directory for new/removed files.
 """
 
+import contextlib
 import sqlite3
 import logging
 import os
@@ -27,6 +28,9 @@ def _conn() -> sqlite3.Connection:
     """Open a new SQLite connection to the library DB (creates parent dirs if needed).
 
     Returns a connection with row_factory=sqlite3.Row and foreign keys enabled.
+    Callers should open it via `with contextlib.closing(_conn()) as c, c:` — the
+    Connection context manager only commits/rolls back the transaction, it does
+    not close the connection itself.
     """
     config.DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     c = sqlite3.connect(str(config.DB_PATH))
@@ -37,7 +41,7 @@ def _conn() -> sqlite3.Connection:
 
 def init() -> None:
     """Create tables if they don't exist, and run any pending migrations."""
-    with _conn() as c:
+    with contextlib.closing(_conn()) as c, c:
         c.executescript("""
             CREATE TABLE IF NOT EXISTS books (
                 id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -93,7 +97,7 @@ def scan_books() -> int:
     default_font_size   = config.get("reader", "font_size",   20)
     default_font_family = config.get("reader", "font_family", "serif")
 
-    with _conn() as c:
+    with contextlib.closing(_conn()) as c, c:
         # Map path → (id, stored_sig) for quick lookup
         existing: dict[str, tuple[int, str]] = {
             row["path"]: (row["id"], row["file_sig"])
@@ -166,7 +170,7 @@ def scan_books() -> int:
                     )
 
     # Remove records for deleted files
-    with _conn() as c:
+    with contextlib.closing(_conn()) as c, c:
         for row in c.execute("SELECT id, path FROM books"):
             if not Path(row["path"]).exists():
                 c.execute("DELETE FROM books WHERE id = ?", (row["id"],))
@@ -218,13 +222,13 @@ def list_books(sort_by: str = "title") -> list[sqlite3.Row]:
     """Return all books, sorted by 'title', 'author', or 'added_at'."""
     allowed = {"title", "author", "added_at"}
     col = sort_by if sort_by in allowed else "title"
-    with _conn() as c:
+    with contextlib.closing(_conn()) as c, c:
         return c.execute(f"SELECT * FROM books ORDER BY {col} COLLATE NOCASE").fetchall()
 
 
 def get_book(book_id: int) -> Optional[sqlite3.Row]:
     """Return the books row for book_id, or None if it does not exist."""
-    with _conn() as c:
+    with contextlib.closing(_conn()) as c, c:
         return c.execute("SELECT * FROM books WHERE id = ?", (book_id,)).fetchone()
 
 
@@ -233,7 +237,7 @@ def delete_book(book_id: int) -> bool:
 
     The reading_state row is removed automatically via ON DELETE CASCADE.
     """
-    with _conn() as c:
+    with contextlib.closing(_conn()) as c, c:
         row = c.execute("SELECT path FROM books WHERE id = ?", (book_id,)).fetchone()
         if not row:
             return False
@@ -253,7 +257,7 @@ def get_reading_state(book_id: int) -> dict:
     Returns {"page_index": int, "font_size": int, "font_family": str}.
     Defaults to page 0, font_size 0, and empty family if no state has been saved.
     """
-    with _conn() as c:
+    with contextlib.closing(_conn()) as c, c:
         row = c.execute(
             "SELECT page_index, font_size, font_family FROM reading_state WHERE book_id = ?",
             (book_id,),
@@ -271,7 +275,7 @@ def save_reading_state(
     book_id: int, page_index: int, font_size: int = 0, font_family: str = ""
 ) -> None:
     """Upsert the reading_state row for book_id with the current page, font size, and family."""
-    with _conn() as c:
+    with contextlib.closing(_conn()) as c, c:
         c.execute(
             "INSERT INTO reading_state (book_id, page_index, font_size, font_family, last_read) "
             "VALUES (?, ?, ?, ?, ?) "
@@ -284,7 +288,7 @@ def save_reading_state(
 
 def get_last_read_book() -> Optional[sqlite3.Row]:
     """Return the most recently read book, or None."""
-    with _conn() as c:
+    with contextlib.closing(_conn()) as c, c:
         return c.execute(
             "SELECT b.* FROM books b "
             "JOIN reading_state r ON b.id = r.book_id "

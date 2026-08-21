@@ -84,7 +84,7 @@ Add a `_books_dirty` flag to `App` (default `True`). Set it in `on_library_chang
 ### [018] Font rendering — anti-aliasing threshold needs tuning per font/size
 
 **Severity:** Low — text is legible but certain letter shapes appear heavier than others
-**Affects:** `src/display/uc8179_driver.py` (`_UC8179.display()`), `config/settings.yaml`
+**Affects:** `src/display/uc8179_driver.py` (`_pack_prepared()`), `config/settings.yaml`
 **Status:** Open
 
 **Description:**
@@ -93,13 +93,16 @@ PIL renders TrueType fonts with sub-pixel anti-aliasing, producing gray-value ed
 Observed on the sentence *"A strange feature about the tomb."* — the crossbars of **t**, **f**, curved bowl of **g** and **a**, and the arch of **h** appeared noticeably darker than the surrounding straight-stroke characters.
 
 **Current workaround:**
-Threshold raised from 128 → 180 in `_UC8179.display()`. This discards more of the anti-aliasing fringe and produces more even stroke weights. Improvement is visible but the ideal threshold value is font- and size-dependent.
+Threshold raised from 128 → 180 in `_pack_prepared()`. This discards more of the anti-aliasing fringe and produces more even stroke weights. Improvement is visible but the ideal threshold value is font- and size-dependent. The threshold table is precomputed once at module load (`_THRESHOLD_LUT`) so the per-pixel lookup runs in C via `Image.point()`, not a per-call Python lambda.
 
 ```python
-# src/display/uc8179_driver.py — _UC8179.display()
-img_gray   = image.convert("L")
-img_thresh = img_gray.point(lambda x: 255 if x >= 180 else 0)
-buf        = bytes(img_thresh.convert("1", dither=Image.NONE).tobytes())
+# src/display/uc8179_driver.py — _pack_prepared()
+_THRESHOLD = 180
+_THRESHOLD_LUT = [0] * _THRESHOLD + [255] * (256 - _THRESHOLD)
+
+def _pack_prepared(image):
+    img_thresh = image.convert("L").point(_THRESHOLD_LUT)
+    return img_thresh.convert("1", dither=Image.NONE).tobytes()
 ```
 
 **To investigate / next steps:**
@@ -117,7 +120,7 @@ buf        = bytes(img_thresh.convert("1", dither=Image.NONE).tobytes())
 **Status:** Open — design decided (manual `EN`/`GND` switch); physical switch not yet wired in
 
 **Description:**
-The PowerBoost 1000C (see `docs/hardware_wiring.md`, `README.md` §2.4) has no built-in
+The PowerBoost 1000C (see `docs/hardware_wiring.md`, `README.md` §2.3) has no built-in
 auto-detect-halt cutoff. After POWER long-press triggers `_shutdown()` and `sudo shutdown -h now`
 runs, the Pi enters its low-power halt state, but the PowerBoost's 5V output stays enabled — a
 small idle draw continues until the board is physically disabled (`EN` pulled low) or the battery
@@ -134,7 +137,7 @@ that survives the Pi losing its own power needs something not powered by the Pi 
 of any GPIO. `_shutdown()` (`src/ui/app.py`) still performs the orderly software shutdown — save
 reading state, close the reader, paint the startup screen, `sudo shutdown -h now` — and the user
 flips the switch once the Pi has halted to cut power completely, then flips it back to restart.
-Documented in `docs/hardware_wiring.md` ("Power Cutoff Switch") and `README.md` §2.4/§9/§16.
+Documented in `docs/hardware_wiring.md` ("Power Cutoff Switch") and `README.md` §2.3/§9/§16.
 The switch itself still needs to be physically wired in on the hardware.
 
 ---
