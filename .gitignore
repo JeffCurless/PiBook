@@ -62,3 +62,6 @@ config/settings.yaml.local
 # OS
 .DS_Store
 Thumbs.db
+
+# Draft commit message
+/commit.txt

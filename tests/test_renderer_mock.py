@@ -116,6 +116,83 @@ def test_prepare_image_rotation():
         return False
 
 
+def _record_page(paragraphs, font_size, font_family="serif"):
+    """Render a page and return its [(x, y, text, right_edge)] draw calls above the status bar."""
+    from PIL import ImageDraw
+    from display import renderer
+    calls = []
+    original = ImageDraw.ImageDraw.text
+
+    def spy(self, xy, text, *args, **kwargs):
+        if xy[1] < 760:
+            calls.append((xy[0], xy[1], text, xy[0] + kwargs["font"].getlength(text)))
+        return original(self, xy, text, *args, **kwargs)
+
+    ImageDraw.ImageDraw.text = spy
+    try:
+        renderer.render_text_page(paragraphs, 1, 1, "", font_size=font_size, font_family=font_family)
+    finally:
+        ImageDraw.ImageDraw.text = original
+    return calls
+
+
+def test_book_typography():
+    print("\n[5] Book typography: centered headings, indents, justification")
+    try:
+        import text_style
+        from formats.epub_reader import _paginate_paragraphs, _H2
+        body = "Opening words. " + "It was a bright cold day in April and the clocks were striking thirteen again. " * 3
+        pages = _paginate_paragraphs(
+            [_H2 + "Chapter I", body, body, "* * *", body, text_style.LEFT + "List item"],
+            font_size=20, font_family="serif")
+        calls = _record_page(pages[0], 20)
+        rows = {}
+        for x, y, text, right in calls:
+            left, _, words = rows.get(y, (x, 0, ""))
+            rows[y] = (min(left, x), right, (words + " " + text).strip())
+        lines = [rows[y] for y in sorted(rows)]
+
+        left, right, _ = lines[0]
+        assert abs((left - 30) - (450 - right)) <= 2, "heading is not centered"
+        starts = [ln for ln in lines if ln[2].startswith("Opening")]
+        assert [ln[0] for ln in starts] == [30, 58, 30], f"wrong first-line indents: {starts}"
+        assert all(abs(ln[1] - 450) <= 2 for ln in starts), "body lines are not justified"
+        scene = next(ln for ln in lines if ln[2] == "* * *")
+        assert abs((scene[0] - 30) - (450 - scene[1])) <= 2, "scene break is not centered"
+        assert next(ln for ln in lines if ln[2] == "List item")[0] == 30, "list item is indented"
+        _pass("headings centered, paragraphs indented and justified, lists untouched")
+        return True
+    except Exception as e:
+        _fail("book typography", e)
+        return False
+
+
+def test_no_text_lost():
+    print("\n[6] Paginator and renderer agree: every word is drawn once")
+    try:
+        from formats.epub_reader import _paginate_paragraphs, _PAGE_BREAK, _H2, _H3
+        source = []
+        for ch in range(6):
+            source += [_PAGE_BREAK, _H2 + f"Chapter {ch}",
+                       _H3 + "A Rather Long Chapter Title That Wraps Onto Several Lines"]
+            source += [" ".join(f"word{ch}x{n}x{i}" if i % 7 == 0 else "and then some"
+                                for i in range(5 + n * 9)) for n in range(12)]
+        source.append(" ".join(f"long{i}" for i in range(900)))  # taller than a whole page
+        expected = " ".join(p.split("\x00")[-1] for p in source if p != _PAGE_BREAK).split()
+        for family in ("serif", "sans"):
+            for size in (16, 18, 20, 22, 24, 28):
+                drawn = []
+                for page in _paginate_paragraphs(source, font_size=size, font_family=family):
+                    drawn += " ".join(c[2] for c in _record_page(page, size, family)).split()
+                assert drawn == expected, (
+                    f"{size}pt {family}: drew {len(drawn)} of {len(expected)} words")
+        _pass("all words drawn, in order, at every font size")
+        return True
+    except Exception as e:
+        _fail("text completeness", e)
+        return False
+
+
 if __name__ == "__main__":
     print("=" * 60)
     print("PiBook Renderer Mock Tests (no hardware required)")
@@ -126,6 +203,8 @@ if __name__ == "__main__":
         test_renderer_list(),
         test_renderer_home(),
         test_prepare_image_rotation(),
+        test_book_typography(),
+        test_no_text_lost(),
     ]
 
     passed = sum(results)

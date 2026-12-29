@@ -13,6 +13,7 @@ import re
 from pathlib import Path
 
 from .base import BookReader, BookMeta
+from text_style import LEFT
 from .epub_reader import (
     _paginate_paragraphs,
     _PAGE_BREAK,
@@ -186,7 +187,7 @@ def _walk_tokens(tokens) -> list[str]:
                     paragraphs.append(sentinel + text)
                 else:
                     # h5/h6: plain text, no visual distinction
-                    paragraphs.append(text)
+                    paragraphs.append(LEFT + text)
             i += 3  # heading_open, inline, heading_close
             continue
 
@@ -195,6 +196,7 @@ def _walk_tokens(tokens) -> list[str]:
             inline = tokens[i + 1] if i + 1 < len(tokens) else None
             text = _inline_text(inline.children) if (inline and inline.type == "inline") else ""
             if text:
+                in_list = bool(list_stack)
                 if next_item_prefix:
                     text = next_item_prefix + text
                     next_item_prefix = ""
@@ -214,7 +216,7 @@ def _walk_tokens(tokens) -> list[str]:
                         i += 3
                         continue
                     text = "\u201c" + text  # plain blockquote visual indent
-                paragraphs.append(text)
+                paragraphs.append(LEFT + text if in_list else text)
             i += 3  # paragraph_open, inline, paragraph_close
             continue
 
@@ -229,14 +231,14 @@ def _walk_tokens(tokens) -> list[str]:
                 lines.pop()
             if lines:
                 header = f"[{lang}]" if lang else "[code]"
-                paragraphs.append(header)
+                paragraphs.append(LEFT + header)
                 for line in lines:
                     line = line.rstrip()
                     # Preserve intentional blank lines within the block.
                     # U+200C (zero-width non-joiner) is not whitespace per
                     # Python str.strip(), so it survives the final filter and
                     # renders invisibly — producing a blank line height gap.
-                    paragraphs.append("  " + line if line else "\u200c")
+                    paragraphs.append(LEFT + ("  " + line if line else "\u200c"))
             i += 1
             continue
 

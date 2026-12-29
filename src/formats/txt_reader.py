@@ -4,6 +4,7 @@ import logging
 from pathlib import Path
 
 from .base import BookReader, BookMeta
+from text_style import LEFT
 from .epub_reader import _paginate_paragraphs
 import config
 
@@ -110,7 +111,7 @@ def _html_to_paragraphs(raw: str) -> list[str]:
         for elem in soup.find_all(["p", "h1", "h2", "h3", "h4", "li", "div", "br"]):
             text = elem.get_text(separator=" ", strip=True)
             if text:
-                paragraphs.append(text)
+                paragraphs.append(LEFT + text if elem.name == "li" else text)
         return paragraphs or _txt_to_paragraphs(soup.get_text())
     except Exception:
         return _txt_to_paragraphs(raw)

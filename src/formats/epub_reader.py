@@ -7,6 +7,7 @@ Text is extracted per-chapter then paginated into display-sized pages.
 import json
 import logging
 import io
+import re
 from typing import Optional
 
 import ebooklib
@@ -16,6 +17,7 @@ from PIL import Image
 
 from .base import BookReader, BookMeta
 import config
+import text_style
 
 log = logging.getLogger(__name__)
 
@@ -47,6 +49,12 @@ _TABLE_CELL_PAD_Y = 5      # vertical padding inside each cell (pixels)
 # Treated as atomic (never split across pages), like a table block.
 _ALERT_BLOCK = "\x00ALERT\x00"
 _ALERT_PAD_Y = 8    # vertical padding inside alert box (top and bottom)
+
+# A paragraph made only of ornament characters ("* * *", "---") is a scene break.
+_SCENE_BREAK = re.compile(r"[\s*#~\u2022\u00b7\u2014\u2013-]{1,15}")
+
+# epub:type values whose text is centered in printed books
+_CENTERED_SECTIONS = {"titlepage", "halftitlepage", "dedication", "epigraph"}
 
 
 class EPUBReader(BookReader):
@@ -189,22 +197,41 @@ class EPUBReader(BookReader):
                     elif elem.name in ("h3", "h4"):
                         # Minor headings rendered bold — no page break but visually distinct
                         all_paragraphs.append(_HEADING_TAGS[elem.name] + text)
+                    elif elem.name == "li":
+                        all_paragraphs.append(text_style.LEFT + text)
+                    elif _is_centered(elem):
+                        all_paragraphs.append(text_style.CENTER + text)
                     else:
                         all_paragraphs.append(text)
 
         return all_paragraphs
 
 
-def _load_metrics_font(font_size: int, family: str = "serif") -> "ImageFont.FreeTypeFont | None":
+def _is_centered(elem) -> bool:
+    """True if elem or its nearest aligned ancestor is centered by markup or inline style."""
+    for node in (elem, *elem.parents):
+        if _CENTERED_SECTIONS & set((node.get("epub:type") or "").split()):
+            return True
+        m = re.search(r"text-align:\s*(\w+)", node.get("style") or "")
+        align = m.group(1) if m else node.get("align")
+        if align:
+            return align.lower() == "center"
+        if node.name == "center":
+            return True
+    return False
+
+
+def _load_metrics_font(font_size: int, family: str = "serif", bold: bool = False) -> "ImageFont.FreeTypeFont | None":
     """Load a font at font_size for line-count measurement, or None on failure."""
     try:
         from PIL import ImageFont
-        return ImageFont.truetype(config.resolve_font(family), font_size)
+        return ImageFont.truetype(config.resolve_font(family, bold=bold), font_size)
     except Exception:
         return None
 
 
-def _split_paragraph(text: str, font, max_width: int, max_lines: int, word_cache: dict) -> tuple[str, str]:
+def _split_paragraph(text: str, font, max_width: int, max_lines: int, word_cache: dict,
+                     first_indent: int = 0) -> tuple[str, str]:
     """Split text after at most max_lines of word-wrapped content.
 
     Returns (first_part, remainder).  If all text fits within max_lines the
@@ -231,7 +258,7 @@ def _split_paragraph(text: str, font, max_width: int, max_lines: int, word_cache
             word_cache[word] = w
 
         if not started:
-            current_w = w
+            current_w = first_indent + w
             started = True
         elif current_w + space_w + w <= max_width:
             current_w += space_w + w
@@ -244,7 +271,8 @@ def _split_paragraph(text: str, font, max_width: int, max_lines: int, word_cache
     return (text, "")  # everything fits
 
 
-def _count_wrapped_lines(text: str, font, max_width: int, word_cache: dict) -> int:
+def _count_wrapped_lines(text: str, font, max_width: int, word_cache: dict,
+                         first_indent: int = 0) -> int:
     """Count how many display lines text occupies after word-wrapping.
 
     Uses a shared word_cache dict to avoid re-measuring the same words across
@@ -271,7 +299,7 @@ def _count_wrapped_lines(text: str, font, max_width: int, word_cache: dict) -> i
             w = font.getlength(word)
             word_cache[word] = w
         if not started:
-            current_w = w
+            current_w = first_indent + w
             started = True
         elif current_w + space_w + w <= max_width:
             current_w += space_w + w
@@ -296,6 +324,9 @@ def _paginate_paragraphs(
 
     font_size and font_family default to the current config values if not given,
     so existing call sites work unchanged and pre-pagination can pass explicit values.
+
+    Also settles each paragraph's style (see text_style): scene breaks are centered,
+    and the first paragraph after a heading or break loses its indent.
     """
     font_size   = font_size   if font_size   is not None else config.get("reader", "font_size",   20)
     font_family = font_family if font_family is not None else config.get("reader", "font_family", "serif")
@@ -321,6 +352,8 @@ def _paginate_paragraphs(
     )
 
     word_cache: dict = {}  # shared across all paragraphs — avoids re-measuring repeated words
+    heading_metrics: dict = {}  # heading pt size → (bold font, word cache)
+    after_break = True  # next body paragraph opens a section, so it is not indented
 
     from collections import deque
     queue: deque[str] = deque(paragraphs)
@@ -335,7 +368,7 @@ def _paginate_paragraphs(
         heading_delta = None
         is_table_block = False
         is_alert_block = False
-        para = original
+        flags, para = text_style.parse(original)
         if original and original[0] == "\x00":
             for sentinel, delta in _HEADING_DELTAS.items():
                 if original.startswith(sentinel):
@@ -353,7 +386,17 @@ def _paginate_paragraphs(
                 pages.append(current_page)
                 current_page = []
                 current_h = 0
+            after_break = True
             continue
+
+        is_body = not (heading_delta is not None or is_table_block or is_alert_block)
+        if is_body and not flags and para.strip():
+            if _SCENE_BREAK.fullmatch(para):
+                flags = "c"
+            elif after_break:
+                flags = "n"
+            original = text_style.styled(para, flags)
+        indent = text_style.first_line_indent(flags, font_size) if is_body else 0
 
         if is_table_block:
             # Estimate table height: (header + data rows) × row_h.
@@ -388,12 +431,19 @@ def _paginate_paragraphs(
         elif not para.strip():
             para_h = blank_h
         elif font is not None:
-            n_lines = _count_wrapped_lines(para, font, usable_w, word_cache)
             if heading_delta is not None:
+                # Measured in bold with the renderer's heading gap, so the text
+                # below a heading is not pushed past the bottom margin.
                 h_size = font_size + heading_delta
+                if h_size not in heading_metrics:
+                    heading_metrics[h_size] = (
+                        _load_metrics_font(h_size, font_family, bold=True) or font, {})
+                h_font, h_cache = heading_metrics[h_size]
                 h_line_h = int(h_size * line_spacing)
-                para_h = n_lines * h_line_h + gap_h
+                n_lines = _count_wrapped_lines(para, h_font, usable_w, h_cache)
+                para_h = n_lines * h_line_h + int(h_line_h * 0.3)
             else:
+                n_lines = _count_wrapped_lines(para, font, usable_w, word_cache, indent)
                 para_h = n_lines * line_h + gap_h
         else:
             import math
@@ -403,30 +453,37 @@ def _paginate_paragraphs(
             para_h = n_lines * line_h + gap_h
 
         fits = current_h + para_h <= usable_h
+        can_split = is_body and font is not None and bool(para.strip())
 
-        if fits or not current_page:
-            # Fits on current page (or page is empty — must take it regardless)
+        if fits or (not current_page and not can_split):
+            # Fits on current page (or page is empty and it can't be split — must take it).
+            # Text taller than a whole page is split below, or its tail would never be drawn.
             current_page.append(original)  # preserve sentinel prefix for renderer
             current_h += para_h
+            after_break = heading_delta is not None or "c" in flags
         elif heading_delta is not None or is_table_block or is_alert_block:
             # Don't split headings, table blocks, or alert callouts across pages — flush and retry
             pages.append(current_page)
             current_page = []
             current_h = 0
             queue.appendleft(original)  # push back with sentinel intact
-        elif font is not None and para.strip():
+        elif can_split:
             # Doesn't fit — split: fill remaining lines on this page, rest on next
             remaining_h = usable_h - current_h
-            lines_fit = max(0, (remaining_h - gap_h) // line_h)
+            lines_fit = max(0 if current_page else 1, (remaining_h - gap_h) // line_h)
             if lines_fit > 0:
-                first, rest = _split_paragraph(para, font, usable_w, lines_fit, word_cache)
+                first, rest = _split_paragraph(para, font, usable_w, lines_fit, word_cache, indent)
                 if first:
-                    current_page.append(first)
+                    current_page.append(text_style.styled(first, flags + "j" if rest else flags))
+                after_break = "c" in flags
                 pages.append(current_page)
                 current_page = []
                 current_h = 0
                 if rest:
-                    queue.appendleft(rest)  # re-process remainder at top of next page
+                    # Continuation lines are flush left, not indented like a new paragraph
+                    if not set(flags) & set("lcn"):
+                        flags += "n"
+                    queue.appendleft(text_style.styled(rest, flags))  # re-process remainder at top of next page
             else:
                 # No room for even one line — flush and retry on fresh page
                 pages.append(current_page)

@@ -32,7 +32,7 @@ def _cache_path(book_id: int, page_index: int, font_size: int, font_family: str)
     all entries for one book without iterating the whole cache directory.
     """
     key = (f"{book_id}_{page_index}_{font_size}_{font_family}"
-           f"_{config.DISPLAY_WIDTH}x{config.DISPLAY_HEIGHT}")
+           f"_{config.DISPLAY_WIDTH}x{config.DISPLAY_HEIGHT}_v{config.LAYOUT_VERSION}")
     h = hashlib.md5(key.encode()).hexdigest()[:12]
     # Prefix with book_id so invalidate_book() can glob all entries for a book
     return config.CACHE_DIR / f"{book_id}_{h}.png"

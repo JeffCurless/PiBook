@@ -319,9 +319,10 @@ page_cache.put()                   (save PNG to disk)          │
 
 1. Load TrueType font at the requested size via `PIL.ImageFont.truetype()`
 2. For each paragraph, call `_wrap_text()` to measure and word-wrap lines using `font.getlength()` (pixel-accurate, not character-count)
-3. Advance `y` by `font_size × line_spacing` per line, plus 40% of line height as a paragraph gap
-4. Stop when `y` would exceed `display_height − margin_bottom`
-5. Draw the status bar (book title left, page number right) and progress bar (filled black strip at bottom)
+3. Center headings and scene breaks; indent the first line of body paragraphs (1.4 em, except after a heading or break) and justify them by widening word gaps. A line that would need gaps over 1.2 em stays ragged. List items and code lines are left-aligned.
+4. Advance `y` by `font_size × line_spacing` per line, plus 20% of line height as a paragraph gap
+5. Stop when `y` would exceed `display_height − margin_bottom`
+6. Draw the status bar (book title left, page number right) and progress bar (filled black strip at bottom)
 
 **Color palette** — the renderer uses four RGB values. `uc8179_driver` converts the final image to 1-bit via threshold at 180, so the effective display mapping is:
 
@@ -341,7 +342,7 @@ LIGHT_GRAY = (200, 200, 200)  # list selection highlight, progress bar bg → wh
 
 ### 4.4 Page Cache
 
-`src/storage/page_cache.py` stores rendered PIL Images as PNG files on the microSD card, keyed by a 12-character MD5 hash of `"{book_id}_{page_index}_{font_size}_{font_family}_{WIDTHxHEIGHT}"`. Including the display dimensions in the key means the cache auto-invalidates if the display is rotated or resized; including `font_family` means switching between serif and sans always produces a fresh render.
+`src/storage/page_cache.py` stores rendered PIL Images as PNG files on the microSD card, keyed by a 12-character MD5 hash of `"{book_id}_{page_index}_{font_size}_{font_family}_{WIDTHxHEIGHT}_v{LAYOUT_VERSION}"`. `config.LAYOUT_VERSION` must be bumped whenever pagination or page rendering changes, so pages from the old layout are not reused. Including the display dimensions in the key means the cache auto-invalidates if the display is rotated or resized; including `font_family` means switching between serif and sans always produces a fresh render.
 
 **Two layers.** On top of the disk PNG cache, `page_cache` keeps an in-memory `OrderedDict` LRU (16 entries, ~0.75 MB max) of packed 1-bit display buffers (48 KB each) via `get_packed()`/`put_packed()`. `uc8179_driver.pack_image()` performs rotate + threshold + pack once; a memory hit hands display-ready bytes straight to SPI via `display_packed()` with zero image processing on the page-turn path. The disk PNG layer remains the persistent second tier — a memory miss falls back to PNG decode + pack (skipping the render), and only a full cache miss re-renders from the `BookReader`.
 
@@ -425,6 +426,7 @@ Text pagination happens at `load()` time, not at render time, so that `page_coun
 6. Headings (`h1`, `h2`) always begin a fresh page regardless of available space; table blocks and alert callouts are never split across pages
 
 **Special block types:**
+- **Paragraph styles** (`src/text_style.py`) are a `\x00@<flags>\x00` prefix: `l` left-aligned, `c` centered, `n` no indent, `j` justify the last line because the paragraph continues on the next page. Unprefixed strings are ordinary body text. Readers emit `l`/`c`; the paginator adds `n`/`j`.
 - **Heading paragraphs** are prefixed with a NUL-byte sentinel (`\x00H1\x00`, etc.) so both the paginator and renderer know to use a bold, larger font. Font-size deltas: H1=+8pt, H2=+5pt, H3=+3pt, H4=+1pt.
 - **Tables** are serialized as a single `\x00TABLE\x00` + JSON paragraph and treated as atomic (never split). The paginator estimates table height from the row count and font metrics.
 - **Alert callouts** (`\x00ALERT\x00` + JSON) are also atomic. The renderer draws them as a styled box with a colored left border and bold title.

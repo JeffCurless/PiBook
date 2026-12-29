@@ -11,6 +11,7 @@ import logging
 from PIL import Image, ImageDraw, ImageFont
 
 import config
+import text_style
 
 log = logging.getLogger(__name__)
 
@@ -63,8 +64,9 @@ def _load_font(size: int, family: str = "serif", bold: bool = False) -> ImageFon
         return ImageFont.load_default()
 
 
-def _wrap_text(text: str, font: ImageFont.FreeTypeFont, max_width: int) -> list[str]:
-    """Word-wrap text to fit within max_width pixels.
+def _wrap_text(text: str, font: ImageFont.FreeTypeFont, max_width: int,
+               first_indent: int = 0) -> list[str]:
+    """Word-wrap text to fit within max_width pixels (first line shorter by first_indent).
 
     Uses per-word width summation (word_w + space_w + next_word_w) to match
     the paginator's algorithm exactly, so line breaks are identical at both
@@ -81,7 +83,7 @@ def _wrap_text(text: str, font: ImageFont.FreeTypeFont, max_width: int) -> list[
         w = font.getlength(word)
         if not current_words:
             current_words = [word]
-            current_w = w
+            current_w = first_indent + w
         elif current_w + space_w + w <= max_width:
             current_words.append(word)
             current_w += space_w + w
@@ -92,6 +94,56 @@ def _wrap_text(text: str, font: ImageFont.FreeTypeFont, max_width: int) -> list[
     if current_words:
         lines.append(" ".join(current_words))
     return lines or [""]
+
+
+# Widest word gap justification may produce, in ems. Lines needing more (few
+# long words) are left ragged rather than drawn with holes in them.
+_MAX_JUSTIFIED_GAP_EM = 1.2
+
+
+def _draw_justified(draw: ImageDraw.ImageDraw, x: int, y: int, line: str,
+                    font: ImageFont.FreeTypeFont, width: int) -> None:
+    """Draw line stretched to exactly width pixels by widening its word gaps."""
+    words = line.split()
+    widths = [font.getlength(w) for w in words]
+    gap = (width - sum(widths)) / (len(words) - 1) if len(words) > 1 else 0
+    if not 0 < gap <= font.size * _MAX_JUSTIFIED_GAP_EM:
+        draw.text((x, y), line, font=font, fill=BLACK)
+        return
+    pos = float(x)
+    for word, w in zip(words, widths):
+        draw.text((round(pos), y), word, font=font, fill=BLACK)
+        pos += w + gap
+
+
+def _draw_centered(draw: ImageDraw.ImageDraw, x: int, y: int, line: str,
+                   font: ImageFont.FreeTypeFont, width: int) -> None:
+    """Draw line centered within width pixels."""
+    offset = max(0, round((width - font.getlength(line)) / 2))
+    draw.text((x + offset, y), line, font=font, fill=BLACK)
+
+
+def _draw_paragraph(draw: ImageDraw.ImageDraw, para: str, font: ImageFont.FreeTypeFont,
+                    font_size: int, x: int, y: int, width: int, line_h: int,
+                    max_y: int) -> tuple[int, int, bool]:
+    """Draw a body paragraph in its text_style. Returns (y, lines drawn, clipped)."""
+    flags, text = text_style.parse(para)
+    indent = text_style.first_line_indent(flags, font_size)
+    lines = _wrap_text(text, font, width, indent)
+    for i, line in enumerate(lines):
+        if y + line_h > max_y:
+            return y, i, True
+        dx = indent if i == 0 else 0
+        is_last = i == len(lines) - 1
+        if "c" in flags:
+            _draw_centered(draw, x, y, line, font, width)
+        elif "l" in flags or (is_last and "j" not in flags):
+            draw.text((x + dx, y), line, font=font, fill=BLACK)
+        else:
+            _draw_justified(draw, x + dx, y, line, font, width - dx)
+        y += line_h
+    return y, len(lines), False
+
 
 
 def _draw_table(
@@ -315,7 +367,7 @@ def render_text_page(
                 if y + h_line_h > H - mb:
                     paras_clipped += 1
                     break
-                draw.text((mx, y), line, font=h_font, fill=BLACK)
+                _draw_centered(draw, mx, y, line, h_font, text_w)
                 y += h_line_h
                 lines_drawn += 1
             y += int(h_line_h * 0.3)  # slightly wider gap after heading
@@ -327,14 +379,10 @@ def render_text_page(
         if not para.strip():
             y += int(line_h * 0.5)
             continue
-        lines = _wrap_text(para, body_font, text_w)
-        for line in lines:
-            if y + line_h > H - mb:
-                paras_clipped += 1  # rare: rounding made paragraph slightly taller than expected
-                break
-            draw.text((mx, y), line, font=body_font, fill=BLACK)
-            y += line_h
-            lines_drawn += 1
+        y, n_drawn, clipped = _draw_paragraph(
+            draw, para, body_font, font_size, mx, y, text_w, line_h, H - mb)
+        lines_drawn += n_drawn
+        paras_clipped += clipped  # rare: paragraph taller than the paginator expected
         y += int(line_h * 0.2)  # paragraph gap
         paras_drawn += 1
 
@@ -575,19 +623,16 @@ def render_font_preview(font_size: int, font_family: str) -> Image.Image:
 
     # Heading (bold)
     if y + heading_line_h <= H - 10:
-        draw.text((mx, y), _PREVIEW_HEADING, font=heading_font, fill=BLACK)
+        _draw_centered(draw, mx, y, _PREVIEW_HEADING, heading_font, text_w)
         y += heading_line_h + int(line_h * 0.4)
 
     # Body paragraphs
-    for para in _PREVIEW_BODY:
+    for i, para in enumerate(_PREVIEW_BODY):
         if y + line_h > H - 10:
             break
-        lines = _wrap_text(para, body_font, text_w)
-        for line in lines:
-            if y + line_h > H - 10:
-                break
-            draw.text((mx, y), line, font=body_font, fill=BLACK)
-            y += line_h
+        para = text_style.styled(para, "n" if i == 0 else "")
+        y, _, _ = _draw_paragraph(
+            draw, para, body_font, font_size, mx, y, text_w, line_h, H - 10)
         y += int(line_h * 0.3)
 
     return img

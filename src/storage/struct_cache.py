@@ -2,7 +2,7 @@
 
 Stores the output of _paginate_paragraphs() (list[list[str]]) alongside basic
 metadata (title, author, format) as a JSON file keyed by
-(book_id, font_size, font_family, display dimensions).
+(book_id, font_size, font_family, display dimensions, layout version).
 
 A cache hit in load() lets a reader skip fitz.open(), _extract_all_text(), and
 _paginate_paragraphs() entirely — reducing ~14s book-open time to < 0.5s.
@@ -23,7 +23,8 @@ _STRUCT_DIR = Path(config.CACHE_DIR) / "struct"
 
 
 def _cache_path(book_id: int, font_size: int, font_family: str) -> Path:
-    key = f"{book_id}_{font_size}_{font_family}_{config.DISPLAY_WIDTH}x{config.DISPLAY_HEIGHT}"
+    key = (f"{book_id}_{font_size}_{font_family}"
+           f"_{config.DISPLAY_WIDTH}x{config.DISPLAY_HEIGHT}_v{config.LAYOUT_VERSION}")
     h = hashlib.md5(key.encode()).hexdigest()[:12]
     return _STRUCT_DIR / f"{book_id}_{h}.json"
 

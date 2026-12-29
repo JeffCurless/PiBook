@@ -7,6 +7,10 @@ from pathlib import Path
 VERSION = "0.3.0"
 
 PROJECT_ROOT = Path(__file__).parent.parent
+# Part of every page/struct cache key. Bump when pagination or page rendering
+# changes, so pages laid out by an older version are not reused.
+LAYOUT_VERSION = 2
+
 CONFIG_FILE = PROJECT_ROOT / "config" / "settings.yaml"
 ASSETS_DIR = PROJECT_ROOT / "assets"
 FONTS_DIR = ASSETS_DIR / "fonts"

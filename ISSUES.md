@@ -180,6 +180,23 @@ their own hardware, not a code change. See `docs/readonly_os_setup.md` for the f
 
 ---
 
+### [037] Text silently dropped at page bottoms, worst at large font sizes
+
+**Severity:** High — words missing from books with no visible sign (one novel lost 2,281 words at 28pt sans)
+**Affects:** `src/formats/epub_reader.py` (`_paginate_paragraphs()`)
+**Status:** Fixed
+
+**Description:**
+Two paginator/renderer disagreements. A paragraph (or remainder) taller than a full page was placed
+whole on one page, and the renderer clipped its tail. Headings were measured in the regular body font
+with the body gap, but drawn in larger bold type with a bigger gap, pushing the last line off the page.
+
+**Resolution:** oversized paragraphs are now split like any other, and headings are measured with the
+renderer's font and gap. `test_no_text_lost` in `tests/test_renderer_mock.py` checks that every word is
+drawn at every font size. Found while adding centered headings, indents, and justified text.
+
+---
+
 ### [036] POWER long-hold shutdown unreliable — raced the short-press sleep refresh
 
 **Severity:** High — shutdown could silently hang, leaving the Pi powered on after the EN/GND
