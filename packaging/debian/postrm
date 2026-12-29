@@ -1,0 +1,26 @@
+#!/bin/sh
+set -e
+
+# Books (~/Books) and reading data (~/.pibook) belong to the user and are never removed.
+case "$1" in
+remove)
+    rm -f /etc/sudoers.d/pibook /etc/systemd/system/pibook.service.d/10-user.conf
+    rmdir /etc/systemd/system/pibook.service.d 2>/dev/null || true
+
+    for boot in /boot/firmware/config.txt /boot/config.txt; do
+        # Require both markers: an unclosed range would delete to the end of the file
+        if [ -f "$boot" ] && grep -q '^# BEGIN pibook' "$boot" && grep -q '^# END pibook' "$boot"; then
+            sed -i '/^# BEGIN pibook/,/^# END pibook/d' "$boot"
+        fi
+    done
+
+    if [ -e /var/lib/pibook/bluetooth-was-enabled ]; then
+        systemctl enable bluetooth.service 2>/dev/null || true
+    fi
+    rm -f /var/lib/pibook/bluetooth-was-enabled /var/lib/pibook/config.txt.before-pibook
+    rmdir /var/lib/pibook 2>/dev/null || true
+    systemctl daemon-reload 2>/dev/null || true
+    echo "PiBook removed. Your books and reading data were kept. Reboot to restore boot settings."
+    ;;
+esac
+exit 0

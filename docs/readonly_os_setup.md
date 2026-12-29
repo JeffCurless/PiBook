@@ -27,7 +27,7 @@ first and treat Phase D as the last thing you do before putting the device into 
 | Partition | Filesystem | Size | Contents |
 |-----------|-----------|------|----------|
 | p1 (boot) | FAT32 | ~512MB | Kernel, `config.txt`, `cmdline.txt` — as flashed, untouched |
-| p2 (root) | ext4 | 16GB | OS + PiBook install (`.venv`, `src/`, `config/settings.yaml`) — becomes read-only in Phase D |
+| p2 (root) | ext4 | 16GB | OS + PiBook install (`/opt/pibook`, `/etc/pibook`) — becomes read-only in Phase D |
 | p3 (data) | ext4 | remainder (~100GB+) | `Books/`, `.pibook/` (library.db, cache, prefs.yaml), NetworkManager WiFi profiles — always writable |
 
 16GB for root is deliberately generous — a fresh Pi OS Lite install plus PiBook's dependencies
@@ -52,11 +52,9 @@ Do this exactly as `docs/setup_guide.md` describes, with a few extra checks at t
    ```bash
    sudo apt update && sudo apt full-upgrade -y
    ```
-4. Clone and install PiBook:
+4. Install the PiBook package (build it as described in `docs/setup_guide.md`):
    ```bash
-   git clone <repo-url> ~/workspace/PiBook
-   cd ~/workspace/PiBook
-   bash setup.sh
+   sudo apt install ./pibook_*.deb
    sudo reboot
    ```
    After reboot, confirm PiBook is running and the web UI is reachable at
@@ -288,7 +286,7 @@ sudo raspi-config nonint do_overlayfs 1   # disable — confirm this is the disa
                                            # raspi-config version before relying on it; if unsure,
                                            # use the interactive menu instead
 sudo reboot
-# ... apply your update (git pull, pip install, apt upgrade, etc.) ...
+# ... apply your update (new pibook .deb, apt upgrade, etc.) ...
 sudo raspi-config nonint do_overlayfs 0   # re-enable
 sudo reboot
 ```

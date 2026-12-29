@@ -4,10 +4,12 @@ States:
   HOME → LIBRARY → READER
   HOME → SETTINGS → FONT_PREVIEW
   HOME → SETTINGS → WIFI_SETUP
+  HOME → SETTINGS → NETWORK_TEST
   READER → LIBRARY (back)
   Any → SLEEP (watchdog if sleep_timeout > 0)
   SLEEP → prev state (any non-POWER button press)
   Any → SHUTDOWN (power)
+  SETTINGS → REBOOT (SELECT twice)
 """
 
 import logging
@@ -33,6 +35,7 @@ class State(Enum):
     SETTINGS = auto()
     FONT_PREVIEW = auto()
     WIFI_SETUP = auto()
+    NETWORK_TEST = auto()
     SLEEP = auto()
 
 
@@ -61,6 +64,7 @@ class App:
 
         # Settings state
         self._settings_cursor = 0
+        self._reboot_armed = False    # True after the first SELECT on Reboot
         self._font_size: int = config.get("reader", "font_size", 20)
         self._font_family: str = config.get("reader", "font_family", "serif")
 
@@ -73,6 +77,10 @@ class App:
         self._wifi_ssid: str = ""
         self._wifi_ip: str = ""
         self._wifi_password: str = ""
+
+        # Network test state
+        self._network_results: Optional[list[dict]] = None   # None while the test is running
+        self._network_run = 0         # identifies the latest test; older ones are ignored
 
         # Transfer
         self._web_ip = ""
@@ -149,9 +157,7 @@ class App:
                 self._refresh_display(refresh_mode="fast")
 
         elif self._state == State.SETTINGS:
-            if self._settings_cursor > 0:
-                self._settings_cursor -= 1
-                self._refresh_display(refresh_mode="partial")
+            self._move_settings_cursor(-1)
 
         elif self._state == State.FONT_PREVIEW:
             sizes = renderer.FONT_SIZES
@@ -182,8 +188,7 @@ class App:
                 self._refresh_display(refresh_mode="fast")
 
         elif self._state == State.SETTINGS:
-            self._settings_cursor += 1
-            self._refresh_display(refresh_mode="partial")
+            self._move_settings_cursor(1)
 
         elif self._state == State.FONT_PREVIEW:
             sizes = renderer.FONT_SIZES
@@ -221,6 +226,10 @@ class App:
                                  daemon=True, name="hotspot-stop").start()
             self._goto_settings()
 
+        elif self._state == State.NETWORK_TEST:
+            if self._network_results is not None:
+                self._start_network_test()
+
     def _handle_back(self) -> None:
         """BACK action: open settings (HOME), go home, close book, apply font preview, or exit WiFi."""
         if self._state == State.HOME:
@@ -236,6 +245,9 @@ class App:
 
         elif self._state == State.WIFI_SETUP:
             self._exit_wifi_setup()
+
+        elif self._state == State.NETWORK_TEST:
+            self._goto_settings()
 
     # ------------------------------------------------------------------ transitions
 
@@ -254,8 +266,18 @@ class App:
     def _goto_settings(self) -> None:
         """Reset the settings cursor, transition to SETTINGS, and refresh the display."""
         self._settings_cursor = 0
+        self._reboot_armed = False
         self._state = State.SETTINGS
         self._refresh_display()
+
+    def _move_settings_cursor(self, delta: int) -> None:
+        """Move the settings cursor within the menu, cancelling any pending reboot confirmation."""
+        last = len(self._get_settings_items()) - 1
+        cursor = max(0, min(self._settings_cursor + delta, last))
+        if cursor != self._settings_cursor or self._reboot_armed:
+            self._settings_cursor = cursor
+            self._reboot_armed = False
+            self._refresh_display(refresh_mode="partial")
 
     def _goto_font_preview(self) -> None:
         """Enter font preview screen, initialised with the currently applied settings."""
@@ -315,6 +337,27 @@ class App:
             threading.Thread(target=wifi_manager.stop_hotspot,
                              daemon=True, name="hotspot-stop").start()
         self._goto_settings()
+
+    def _start_network_test(self) -> None:
+        """Show the network test screen and ping in the background; results appear when ready."""
+        from transfer import network_test
+        self._network_run += 1
+        run_id = self._network_run
+        self._network_results = None
+        self._state = State.NETWORK_TEST
+        self._refresh_display()
+
+        def _worker() -> None:
+            """Run the pings without holding the lock, then publish the results."""
+            results = network_test.run()
+            with self._lock:
+                if run_id != self._network_run:
+                    return  # a newer test has started
+                self._network_results = results
+                if self._state == State.NETWORK_TEST:
+                    self._refresh_display(refresh_mode="fast")
+
+        threading.Thread(target=_worker, daemon=True, name="network-test").start()
 
     def _open_book(self, book_id: int) -> None:
         """Open a book by ID: load+paginate at the current font, enter READER state."""
@@ -392,8 +435,9 @@ class App:
             return True
         return False
 
-    def _shutdown(self) -> None:
-        """Save reading state, close the reader, paint the startup screen, then invoke an orderly OS shutdown.
+    def _shutdown(self, reboot: bool = False) -> None:
+        """Save reading state, close the reader, paint the startup screen, then invoke an orderly OS
+        shutdown (or restart, if reboot is True).
 
         Renders the same image `_render_current_state()` would show for HOME so the
         panel already displays the startup screen while powered off — no separate
@@ -401,12 +445,13 @@ class App:
         itself is cut manually via the PowerBoost 1000C's EN-GND switch (see
         docs/hardware_wiring.md); nothing here drives that pin.
 
-        The actual `sudo shutdown -h now` only runs if `uc8179_driver` detected a real
+        The actual `sudo shutdown` only runs if `uc8179_driver` detected a real
         UC8179 panel at startup — otherwise this is a dev/mock run (possibly on a
         machine that is itself some other Raspberry Pi, not the reader hardware) and
-        the OS-level shutdown is skipped so it doesn't power off the wrong machine.
+        the OS-level shutdown is skipped so it doesn't power off or restart the wrong machine.
         """
-        log.info("Shutting down...")
+        log.info("Rebooting..." if reboot else "Shutting down...")
+        command = ["sudo", "shutdown", "-r" if reboot else "-h", "now"]
         if self._reader:
             library_db.save_reading_state(self._current_book_id, self._page_index, self._font_size, self._font_family)
             self._reader.close()
@@ -418,10 +463,20 @@ class App:
         )
         uc8179_driver.show(img)
         if uc8179_driver.is_mock():
-            log.warning("No eInk panel detected (mock display) — skipping 'sudo shutdown -h now' "
-                        "so this machine isn't powered off for real.")
+            log.warning("No eInk panel detected (mock display) — skipping '%s' "
+                        "so this machine isn't powered off or restarted for real.", " ".join(command))
         else:
-            subprocess.run(["sudo", "shutdown", "-h", "now"])
+            subprocess.run(command)
+
+    def _confirm_reboot(self) -> None:
+        """Reboot on the second consecutive SELECT; the first only asks for confirmation."""
+        if not self._reboot_armed:
+            self._reboot_armed = True
+            self._refresh_display(refresh_mode="partial")
+            return
+        self._reboot_armed = False
+        self._state = State.HOME   # matches the screen _shutdown() paints
+        self._shutdown(reboot=True)
 
     def _show_reader_menu(self) -> None:
         """Cycle font sizes (SELECT in reader) and re-paginate the current book."""
@@ -455,6 +510,8 @@ class App:
             {"title": f"Font: {self._font_size}pt \u2022 {self._font_family.title()}", "subtitle": "SELECT to preview/change", "action": self._goto_font_preview},
             {"title": f"WiFi: {self._web_ip if self._web_ip not in ('', '127.0.0.1') else 'Not connected'}", "subtitle": "SELECT to configure", "action": self._goto_wifi_setup},
             {"title": "Rescan Library", "subtitle": "Find new books", "action": rescan},
+            {"title": "Ping Test", "subtitle": "Check the DHCP server and internet connection", "action": self._start_network_test},
+            {"title": "Reboot", "subtitle": "Press SELECT again to confirm" if self._reboot_armed else "Restart the device", "action": self._confirm_reboot},
         ]
 
     def _repaginate_current_book(self) -> None:
@@ -604,6 +661,14 @@ class App:
                 password=self._wifi_password,
                 web_port=config.WEB_PORT,
             )
+
+        elif self._state == State.NETWORK_TEST:
+            if self._network_results is None:
+                items = [{"title": "Testing...", "subtitle": "This takes a few seconds"}]
+            else:
+                items = self._network_results + [
+                    {"title": "SELECT \u2192 test again", "subtitle": "BACK \u2192 return to Settings"}]
+            return renderer.render_list_screen(items, -1, "Ping Test")   # -1: nothing highlighted
 
         return None
 

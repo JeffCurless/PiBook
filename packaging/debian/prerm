@@ -1,0 +1,15 @@
+#!/bin/sh
+set -e
+
+case "$1" in
+upgrade)
+    if systemctl is-active --quiet pibook.service 2>/dev/null; then
+        touch /run/pibook-was-active
+        systemctl stop pibook.service || true
+    fi
+    ;;
+remove|deconfigure)
+    systemctl disable --now pibook.service pibook-power.service || true
+    ;;
+esac
+exit 0

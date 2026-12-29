@@ -1,0 +1,17 @@
+[Unit]
+Description=PiBook eReader
+After=network.target pibook-power.service
+
+[Service]
+# User= is set by the package in /etc/systemd/system/pibook.service.d/10-user.conf
+Environment=PYTHONPATH=/opt/pibook/lib
+Environment=LD_LIBRARY_PATH=/opt/pibook/lib
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 -s /opt/pibook/src/main.py
+# lgpio creates a notification pipe in the working directory, so it must be writable
+RuntimeDirectory=pibook
+WorkingDirectory=/run/pibook
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

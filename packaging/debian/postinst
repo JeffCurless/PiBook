@@ -1,0 +1,87 @@
+#!/bin/sh
+set -e
+
+[ "$1" = configure ] || exit 0
+
+DROPIN_DIR=/etc/systemd/system/pibook.service.d
+DROPIN=$DROPIN_DIR/10-user.conf
+STATE_DIR=/var/lib/pibook
+SUDOERS=/etc/sudoers.d/pibook
+
+# Which account runs PiBook: explicit choice, previous choice, whoever ran sudo, first login user
+user=${PIBOOK_USER:-}
+[ -n "$user" ] || user=$(sed -n 's/^User=//p' "$DROPIN" 2>/dev/null || true)
+[ -n "$user" ] || user=${SUDO_USER:-}
+if [ -z "$user" ] || [ "$user" = root ]; then
+    user=$(getent passwd 1000 | cut -d: -f1)
+fi
+if [ -z "$user" ] || [ "$user" = root ] || ! id "$user" >/dev/null 2>&1; then
+    echo "pibook: no login user found; rerun with: sudo PIBOOK_USER=<name> dpkg --configure pibook" >&2
+    exit 1
+fi
+home=$(getent passwd "$user" | cut -d: -f6)
+
+mkdir -p "$DROPIN_DIR" "$STATE_DIR"
+printf '[Service]\nUser=%s\n' "$user" > "$DROPIN"
+
+for group in gpio spi i2c; do
+    if getent group "$group" >/dev/null && ! id -nG "$user" | tr ' ' '\n' | grep -qx "$group"; then
+        usermod -aG "$group" "$user"
+    fi
+done
+
+if [ ! -e "$home/Books" ] && [ ! -L "$home/Books" ]; then
+    install -d -o "$user" -g "$(id -gn "$user")" "$home/Books"
+fi
+
+# Passwordless shutdown and WiFi control, validated before it goes live
+tmp=$(mktemp)
+cat > "$tmp" <<EOF
+# PiBook: allow shutdown and WiFi configuration without password
+$user ALL=(ALL) NOPASSWD: /sbin/shutdown, /usr/sbin/shutdown, /usr/bin/nmcli
+EOF
+if visudo -cqf "$tmp"; then
+    install -m 0440 "$tmp" "$SUDOERS"
+else
+    echo "pibook: could not create a valid sudoers rule for $user" >&2
+    rm -f "$tmp"
+    exit 1
+fi
+rm -f "$tmp"
+
+# Boot settings: only what is missing goes in a marked block, so removal is exact
+for boot in /boot/firmware/config.txt /boot/config.txt; do
+    [ -f "$boot" ] || continue
+    if ! grep -q '^# BEGIN pibook' "$boot"; then
+        missing=
+        add() { grep -Eq "^[[:space:]]*$1" "$boot" || missing="$missing$2
+"; }
+        add 'dtparam=(.*,)?spi=on' 'dtparam=spi=on'
+        add 'dtparam=(.*,)?i2c_arm=on' 'dtparam=i2c_arm=on'
+        add 'dtoverlay=spi0-0cs' 'dtoverlay=spi0-0cs'
+        add 'dtoverlay=disable-bt' 'dtoverlay=disable-bt'
+        add 'hdmi_blanking=' 'hdmi_blanking=2'
+        add 'camera_auto_detect=' 'camera_auto_detect=0'
+        if [ -n "$missing" ]; then
+            cp -p "$boot" "$STATE_DIR/config.txt.before-pibook"
+            [ -z "$(tail -c1 "$boot")" ] || echo >> "$boot"
+            printf '# BEGIN pibook (managed by the pibook package)\n[all]\n%s# END pibook\n' "$missing" >> "$boot"
+        fi
+    fi
+    break
+done
+
+# power_save.sh disables Bluetooth; remember to turn it back on at removal
+if [ -z "$2" ] && systemctl is-enabled --quiet bluetooth.service 2>/dev/null; then
+    touch "$STATE_DIR/bluetooth-was-enabled"
+fi
+
+systemctl daemon-reload 2>/dev/null || true
+if [ -z "$2" ]; then
+    systemctl enable pibook-power.service pibook.service
+    echo "PiBook is installed and will run as '$user'. Reboot to start it: sudo reboot"
+elif [ -e /run/pibook-was-active ]; then
+    rm -f /run/pibook-was-active
+    systemctl start pibook.service || echo "pibook: did not start; see journalctl -u pibook" >&2
+fi
+exit 0

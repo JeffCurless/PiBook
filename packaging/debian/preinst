@@ -1,0 +1,27 @@
+#!/bin/sh
+set -e
+
+case "$1" in
+install|upgrade)
+    unit=/etc/systemd/system/pibook.service
+    if [ -f "$unit" ] && [ ! -L "$unit" ]; then
+        cat >&2 <<EOF
+
+PiBook was previously installed with setup.sh, and that setup would override
+this package. Remove it first (books and reading positions are kept):
+
+    sudo bash remove_legacy.sh
+
+The script is in the PiBook repository (scripts/) and is built next to this .deb.
+
+EOF
+        exit 1
+    fi
+    if [ "$(findmnt -n -o FSTYPE / 2>/dev/null)" = overlay ]; then
+        echo "The root filesystem is a read-only overlay, so this install would vanish on reboot." >&2
+        echo "Disable the overlay first: see docs/readonly_os_setup.md, 'Updating After Overlay Is Enabled'." >&2
+        exit 1
+    fi
+    ;;
+esac
+exit 0

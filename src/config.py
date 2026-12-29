@@ -4,7 +4,7 @@ import os
 import yaml
 from pathlib import Path
 
-VERSION = "0.3.0"
+VERSION = "0.4.1"
 
 PROJECT_ROOT = Path(__file__).parent.parent
 # Part of every page/struct cache key. Bump when pagination or page rendering

@@ -134,12 +134,12 @@ nothing but the mechanical switch position ever holds `EN` low. See `ISSUES.md` 
 ## Assembly Notes
 
 1. Install Raspberry Pi OS Lite (64-bit) on microSD.
-2. Enable SPI via `raspi-config` (Interface Options → SPI → Enable) or `setup.sh`.
+2. Enable SPI via `raspi-config` (Interface Options → SPI → Enable), or let the PiBook package do it.
 3. Plug the Adafruit E-Ink Bonnet 6418 onto the Pi's 2×20 GPIO header.
 4. Connect the Adafruit 6396 display panel to the Bonnet's onboard 24-pin FPC connector with its ribbon cable.
 5. Connect button wires directly to RPi GPIO pins per the Button Wiring table above.
 6. Wire the PowerBoost 1000C to the Pi's 5V/GND header pins, connect the battery to its JST
    connector, attach a charging cable to its micro-USB jack, and wire the power cutoff switch
    between `EN` and `GND` per the Power Cutoff Switch section above.
-7. Run `setup.sh`.
+7. Install the PiBook package (see `docs/setup_guide.md`).
 8. Reboot — PiBook starts automatically.

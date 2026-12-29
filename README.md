@@ -39,7 +39,7 @@
 11. [Setup and Installation](#11-setup-and-installation)
     - 11.1 [Prerequisites](#111-prerequisites)
     - 11.2 [Installation Steps](#112-installation-steps)
-    - 11.3 [What setup.sh Does](#113-what-setupsh-does)
+    - 11.3 [What the Package Sets Up](#113-what-the-package-sets-up)
     - 11.4 [Read-Only OS (Optional)](#114-read-only-os-optional)
 12. [Development Without Hardware](#12-development-without-hardware)
 13. [Project Structure](#13-project-structure)
@@ -209,7 +209,8 @@ src/
 │
 ├── transfer/
 │   ├── web_server.py       Flask web UI for WiFi book transfer
-│   └── wifi_manager.py     NetworkManager wrapper for WiFi and hotspot control
+│   ├── wifi_manager.py     NetworkManager wrapper for WiFi and hotspot control
+│   └── network_test.py     Ping test (DHCP server + 8.8.8.8)
 │
 └── ui/
     ├── app.py              Main application state machine (App class)
@@ -309,7 +310,7 @@ page_cache.put()                   (save PNG to disk)          │
 |----------|---------|
 | `render_text_page(paragraphs, ...)` | Text-based books (EPUB, PDF text, TXT, RTF, MD) |
 | `render_image_page(pil_image, ...)` | Comics, scanned PDFs, image-based content |
-| `render_list_screen(items, ...)` | Library list, Settings screen |
+| `render_list_screen(items, ...)` | Library list, Settings screen, Ping Test screen |
 | `render_home_screen(...)` | Home/splash screen |
 | `render_sleep_screen()` | Sleep state display |
 | `render_font_preview(font_size, font_family)` | Font preview screen |
@@ -458,7 +459,7 @@ In image mode, `get_page()` renders the document page to a PIL Image using PyMuP
 
 ### 6.1 State Machine
 
-The application is modeled as an explicit finite state machine in `src/ui/app.py`. The `State` enum has seven values:
+The application is modeled as an explicit finite state machine in `src/ui/app.py`. The `State` enum has eight values:
 
 ```
 HOME     ──SELECT──► LIBRARY            LIBRARY  ──BACK──► HOME
@@ -470,6 +471,11 @@ FONT_PREVIEW ──BACK──► SETTINGS (applies change)
 
 SETTINGS ──SELECT on WiFi item──► WIFI_SETUP
 WIFI_SETUP ──BACK──► SETTINGS
+
+SETTINGS ──SELECT on Ping Test item──► NETWORK_TEST
+NETWORK_TEST ──BACK──► SETTINGS
+
+SETTINGS ──SELECT twice on Reboot item──► REBOOT
 
 From any non-SLEEP state:
      POWER (≥3s hold) ──► SHUTDOWN
@@ -486,9 +492,10 @@ Each state owns a slice of the App's instance state:
 |-------|----------------|
 | LIBRARY | `_books` (list), `_lib_cursor` (int) |
 | READER | `_reader`, `_meta`, `_page_index`, `_total_pages`, `_current_book_id` |
-| SETTINGS | `_settings_cursor`, `_font_size`, `_font_family`, `_web_ip` |
+| SETTINGS | `_settings_cursor`, `_reboot_armed`, `_font_size`, `_font_family`, `_web_ip` |
 | FONT_PREVIEW | `_preview_font_size`, `_preview_font_family` |
 | WIFI_SETUP | `_wifi_mode`, `_wifi_ssid`, `_wifi_ip`, `_wifi_password` |
+| NETWORK_TEST | `_network_results`, `_network_run` |
 | SLEEP | `_prev_state` (to restore on wake) |
 
 **Thread safety:** Every public button callback (`on_prev`, `on_next`, `on_select`, `on_back`) acquires `self._lock` before calling the private `_handle_*` method. `on_power_long` also acquires the lock. This makes the state machine safe to call from gpiozero's internal event threads.
@@ -596,6 +603,12 @@ Up to 8 items are shown at a time. A sliding window keeps the selected item visi
 │                                                              │
 │   Rescan Library                                             │
 │   Find new books                                             │
+│                                                              │
+│   Ping Test                                                  │
+│   Check the DHCP server and internet connection              │
+│                                                              │
+│   Reboot                                                     │
+│   Restart the device                                         │
 └──────────────────────────────────────────────────────────────┘
 ```
 
@@ -682,6 +695,10 @@ The web page at `/wifi` lets the user connect to a new network by typing an SSID
 **Wake from sleep:** Any of PREV/NEXT/SELECT/BACK wakes the device and resumes the previous state (POWER is not a wake button — it only shuts down). The waking button's normal action is not performed on that press — it is consumed solely to wake.
 
 **Font preview:** Selecting the Font item in Settings opens a live preview screen. PREV/NEXT cycle through font sizes `[16, 18, 20, 22, 24, 28]` pt; SELECT toggles between Serif and Sans families. Changes are not applied until BACK is pressed, at which point the book is immediately re-paginated at the new settings, the page cache is cleared, and both the font size and font family are saved persistently.
+
+**Ping Test:** Pings the DHCP server that issued the current lease (or the default gateway if the lease can't be read) and `8.8.8.8`, three times each, and shows replies and average time. If only the first succeeds, the local network is fine but the internet connection is not. SELECT runs the test again; BACK returns to Settings.
+
+**Reboot:** The first SELECT asks for confirmation and the second restarts the device; PREV, NEXT, or BACK cancels. Like shutdown, it shows the startup screen first and is skipped when no real eInk panel is detected.
 
 **Per-book font preferences:** Each book independently remembers the font size and font family it was last read at. Opening a book restores its saved preferences automatically, repaginating if they differ from the current global settings.
 
@@ -909,29 +926,52 @@ logging:
 ssh pi@pibook.local
 ```
 
-**Clone and run setup:**
+**Build and install the package:**
 
 ```bash
-git clone <repo-url> ~/workspace/PiBook
-cd ~/workspace/PiBook
-bash setup.sh
+# On a machine with the same OS release and architecture as the reader
+bash packaging/build_deb.sh
+scp dist/pibook_*.deb dist/remove_legacy.sh pi@pibook.local:
+
+# On the reader
+sudo apt install ./pibook_*.deb
 sudo reboot
 ```
 
 PiBook starts automatically after reboot. The web UI is available at `http://pibook.local:8080`.
 
-### 11.3 What setup.sh Does
+The package contains the code, all Python libraries, and the fonts, so nothing is downloaded with
+`pip` on the reader. It installs to `/opt/pibook`, with settings in `/etc/pibook/settings.yaml`
+(your edits survive upgrades). It runs as the user who ran `sudo`; to choose another, use
+`sudo PIBOOK_USER=<name> apt install ./pibook_*.deb`.
 
-`setup.sh` runs the following 8 steps in order:
+The bundled libraries only work with the Python version they were built for. A package built on
+Raspberry Pi OS Trixie installs only on Trixie; `apt` refuses it elsewhere.
 
-1. **System packages** — installs `python3-pip`, `python3-venv`, `python3-dev`, `libopenjp2-7`, `libopenblas-dev`, `fonts-liberation`, `swig`, `liblgpio-dev` via `apt`
-2. **Enable SPI and I2C** — runs `raspi-config nonint do_spi 0` and `do_i2c 0` (SPI required for UC8179 display; I2C available on the Bonnet STEMMA QT port)
-3. **Python venv** — creates `.venv/` at the project root and upgrades pip
-4. **Python packages** — installs all packages from `requirements.txt`
-5. **Books directory** — creates `~/Books/`
-6. **Boot config overlays** — appends four overlays/settings to `/boot/firmware/config.txt` (falls back to `/boot/config.txt` if the Bookworm path doesn't exist): `dtoverlay=spi0-0cs` (releases GPIO8/SPI CE0 from hardware control so `adafruit_epd` can manage it), `dtoverlay=disable-bt` (frees the mini-UART), `hdmi_blanking=2`, and `camera_auto_detect=0`
-7. **Systemd services** — writes two units with correct paths for the current user and enables both: `/etc/systemd/system/pibook-power.service` (runs `scripts/power_save.sh` at boot — HDMI off, Bluetooth off, CPU governor set to `powersave`, activity LED off) and `/etc/systemd/system/pibook.service` (the main application, `After=... pibook-power.service`)
-8. **Sudo permissions** — writes `/etc/sudoers.d/pibook` allowing passwordless `shutdown` and `nmcli` for the current user
+**Replacing an older `setup.sh` install:** the package refuses to install over one. Remove it first:
+
+```bash
+sudo bash remove_legacy.sh --dry-run   # show what would change
+sudo bash remove_legacy.sh             # remove it, after asking
+```
+
+This removes the services, sudo rule, `.venv`, and the lines `setup.sh` added to `config.txt`. It
+keeps `~/Books`, `~/.pibook` (reading positions), WiFi connections, and the source folder, and saves
+your old `settings.yaml` and library versions in `~/pibook-legacy-backup-<date>/`. If you had changed
+settings, copy them into `/etc/pibook/settings.yaml` after installing. Add `--delete-code` to delete
+the source folder too; it refuses if anything there is not pushed to git.
+
+**Uninstalling:** `sudo apt remove pibook` (or `purge` to delete the settings too), then reboot. Books
+and reading data are always kept.
+
+### 11.3 What the Package Sets Up
+
+1. **Services** — `pibook.service` and `pibook-power.service` (runs `power_save.sh` at boot: HDMI off, Bluetooth off, CPU governor `powersave`, activity LED off)
+2. **Boot settings** — a marked `# BEGIN pibook` block in `config.txt` holding only the settings that were missing: SPI, I2C, `spi0-0cs` (releases GPIO8/CE0 so `adafruit_epd` can drive it), `disable-bt`, `hdmi_blanking=2`, `camera_auto_detect=0`
+3. **Permissions** — `/etc/sudoers.d/pibook` (passwordless `shutdown` and `nmcli`) and the `gpio`, `spi`, and `i2c` groups
+4. **Books folder** — creates `~/Books` if it does not exist
+
+`packaging/constraints.txt` pins the exact library versions. `setup.sh` remains for developing directly on a reader; it cannot be combined with the package.
 
 **Service management:**
 
@@ -1025,7 +1065,8 @@ PiBook/
 ├── ISSUES.md                       Open and resolved bug/limitation tracker
 ├── CLAUDE.md                       Guidance for AI-assisted development
 ├── requirements.txt                Python package dependencies
-├── setup.sh                        One-time system setup script
+├── setup.sh                        Source install, for developing on the reader itself
+├── packaging/                      Builds the .deb (build_deb.sh, install/remove steps, pinned libraries)
 │
 ├── docs/
 │   ├── hardware_wiring.md          GPIO pinout, button wiring, assembly notes
@@ -1044,6 +1085,7 @@ PiBook/
 │   └── pibook-power.service        Runs scripts/power_save.sh before pibook.service starts
 │
 ├── scripts/
+│   ├── remove_legacy.sh            Removes a setup.sh install so the package can replace it
 │   └── power_save.sh               Boot-time power saving: HDMI/Bluetooth off, CPU governor, LED off
 │
 ├── assets/
@@ -1086,7 +1128,8 @@ PiBook/
     ├── transfer/
     │   ├── __init__.py
     │   ├── web_server.py           Flask web UI on port 8080
-    │   └── wifi_manager.py         NetworkManager wrapper (nmcli)
+    │   ├── wifi_manager.py         NetworkManager wrapper (nmcli)
+    │   └── network_test.py         Ping test (DHCP server + 8.8.8.8)
     │
     └── ui/
         ├── __init__.py
@@ -1108,7 +1151,8 @@ All dependencies are listed in `requirements.txt`. The table below explains why 
 | `pillow` | ≥ 10.0.0 | Image composition and font rendering | Industry standard PIL fork; used for all screen rendering |
 | `ebooklib` | ≥ 0.18 | EPUB 2/3 parsing | Most complete Python EPUB library; handles spine, TOC, and metadata |
 | `beautifulsoup4` | ≥ 4.12 | HTML parsing within EPUB chapters | Required by ebooklib for XHTML content extraction |
-| `PyMuPDF` | ≥ 1.24.0 | PDF, MOBI, FB2, CBZ, CBR, XPS | Single library supporting 9 formats; renders to PIL Image natively |
+| `gpiod` | ≥ 2.0 | GPIO access for `adafruit-blinka` | Needed by Blinka on Raspberry Pi but not declared as its dependency |
+| `PyMuPDF` | ≥ 1.24.0, < 2 | PDF, MOBI, FB2, CBZ, CBR, XPS | Single library supporting 9 formats; renders to PIL Image natively |
 | `striprtf` | ≥ 0.0.26 | RTF to plain text conversion | Lightweight; no native Python RTF library with better support exists |
 | `markdown-it-py` | ≥ 3.0 | Markdown parsing | Spec-compliant CommonMark parser with table extension; produces a token stream that MDReader walks to emit sentinel-tagged paragraphs |
 | `gpiozero` | ≥ 2.0 | GPIO button handling | Official Raspberry Pi recommended library; Pythonic API, no cleanup needed |
@@ -1172,7 +1216,7 @@ Set `power.sleep_timeout: 0` in `config/settings.yaml`.
 - **Temperature sensitivity.** UC8179 refresh times are rated at 25°C. In cold environments (below ~10°C) refreshes may take significantly longer.
 - **MOBI/AZW DRM.** Files purchased from Amazon with DRM enabled cannot be opened. Only DRM-free MOBI/AZW files are supported.
 - **Book loading time.** Opening a book at a font size/family combination it hasn't been read at before requires paginating the full text, which takes 5–10 seconds on a Zero 2 W. The display shows the previous screen during this time. (Struct cache misses re-parse; see `ISSUES.md` [022] for the disk-JSON-on-every-hit issue even on cache hits.)
-- **No font bundling.** The repo does not include font files. If system Liberation fonts are not installed, Pillow's bitmap fallback is used (no TrueType quality). Install with `sudo apt install fonts-liberation`.
+- **No fonts in the repo.** The `.deb` bundles Liberation fonts, but a source checkout does not. If system Liberation fonts are not installed, Pillow's bitmap fallback is used (no TrueType quality). Install with `sudo apt install fonts-liberation`.
 - **Several caching/rendering inefficiencies remain open** — see `ISSUES.md` [022] (struct cache has no in-memory layer), [023] (splash/sleep images re-decoded every render), [025] (EPUB paragraph double-counting), [028] (unnecessary RGB promotion before image resize), [029] (library list reloaded from DB on every navigation).
 
 **Planned improvements:**
