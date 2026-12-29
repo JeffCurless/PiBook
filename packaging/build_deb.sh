@@ -100,7 +100,7 @@ Maintainer: PiBook <noreply@localhost>
 Section: text
 Priority: optional
 Installed-Size: $(du -sk --exclude=DEBIAN "$STAGE" | cut -f1)
-Depends: python3 (>= $PYVER), python3 (<< $PYNEXT), sudo, util-linux, passwd
+Depends: python3 (>= $PYVER), python3 (<< $PYNEXT), sudo, util-linux, passwd, iputils-ping, iproute2
 Recommends: network-manager, rfkill
 Description: ePaper eReader for Raspberry Pi
  eBook reader for a Raspberry Pi with an Adafruit UC8179 eInk display.

@@ -28,6 +28,7 @@ sudo apt-get install -y \
     fonts-liberation \
     swig \
     liblgpio-dev \
+    iputils-ping \
     --no-install-recommends
 
 # 2. Enable SPI (required for e-ink display) and I2C (for bonnet STEMMA QT port)

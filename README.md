@@ -209,7 +209,8 @@ src/
 │
 ├── transfer/
 │   ├── web_server.py       Flask web UI for WiFi book transfer
-│   └── wifi_manager.py     NetworkManager wrapper for WiFi and hotspot control
+│   ├── wifi_manager.py     NetworkManager wrapper for WiFi and hotspot control
+│   └── network_test.py     Ping test (DHCP server + 8.8.8.8)
 │
 └── ui/
     ├── app.py              Main application state machine (App class)
@@ -309,7 +310,7 @@ page_cache.put()                   (save PNG to disk)          │
 |----------|---------|
 | `render_text_page(paragraphs, ...)` | Text-based books (EPUB, PDF text, TXT, RTF, MD) |
 | `render_image_page(pil_image, ...)` | Comics, scanned PDFs, image-based content |
-| `render_list_screen(items, ...)` | Library list, Settings screen |
+| `render_list_screen(items, ...)` | Library list, Settings screen, Ping Test screen |
 | `render_home_screen(...)` | Home/splash screen |
 | `render_sleep_screen()` | Sleep state display |
 | `render_font_preview(font_size, font_family)` | Font preview screen |
@@ -458,7 +459,7 @@ In image mode, `get_page()` renders the document page to a PIL Image using PyMuP
 
 ### 6.1 State Machine
 
-The application is modeled as an explicit finite state machine in `src/ui/app.py`. The `State` enum has seven values:
+The application is modeled as an explicit finite state machine in `src/ui/app.py`. The `State` enum has eight values:
 
 ```
 HOME     ──SELECT──► LIBRARY            LIBRARY  ──BACK──► HOME
@@ -470,6 +471,11 @@ FONT_PREVIEW ──BACK──► SETTINGS (applies change)
 
 SETTINGS ──SELECT on WiFi item──► WIFI_SETUP
 WIFI_SETUP ──BACK──► SETTINGS
+
+SETTINGS ──SELECT on Ping Test item──► NETWORK_TEST
+NETWORK_TEST ──BACK──► SETTINGS
+
+SETTINGS ──SELECT twice on Reboot item──► REBOOT
 
 From any non-SLEEP state:
      POWER (≥3s hold) ──► SHUTDOWN
@@ -486,9 +492,10 @@ Each state owns a slice of the App's instance state:
 |-------|----------------|
 | LIBRARY | `_books` (list), `_lib_cursor` (int) |
 | READER | `_reader`, `_meta`, `_page_index`, `_total_pages`, `_current_book_id` |
-| SETTINGS | `_settings_cursor`, `_font_size`, `_font_family`, `_web_ip` |
+| SETTINGS | `_settings_cursor`, `_reboot_armed`, `_font_size`, `_font_family`, `_web_ip` |
 | FONT_PREVIEW | `_preview_font_size`, `_preview_font_family` |
 | WIFI_SETUP | `_wifi_mode`, `_wifi_ssid`, `_wifi_ip`, `_wifi_password` |
+| NETWORK_TEST | `_network_results`, `_network_run` |
 | SLEEP | `_prev_state` (to restore on wake) |
 
 **Thread safety:** Every public button callback (`on_prev`, `on_next`, `on_select`, `on_back`) acquires `self._lock` before calling the private `_handle_*` method. `on_power_long` also acquires the lock. This makes the state machine safe to call from gpiozero's internal event threads.
@@ -596,6 +603,12 @@ Up to 8 items are shown at a time. A sliding window keeps the selected item visi
 │                                                              │
 │   Rescan Library                                             │
 │   Find new books                                             │
+│                                                              │
+│   Ping Test                                                  │
+│   Check the DHCP server and internet connection              │
+│                                                              │
+│   Reboot                                                     │
+│   Restart the device                                         │
 └──────────────────────────────────────────────────────────────┘
 ```
 
@@ -682,6 +695,10 @@ The web page at `/wifi` lets the user connect to a new network by typing an SSID
 **Wake from sleep:** Any of PREV/NEXT/SELECT/BACK wakes the device and resumes the previous state (POWER is not a wake button — it only shuts down). The waking button's normal action is not performed on that press — it is consumed solely to wake.
 
 **Font preview:** Selecting the Font item in Settings opens a live preview screen. PREV/NEXT cycle through font sizes `[16, 18, 20, 22, 24, 28]` pt; SELECT toggles between Serif and Sans families. Changes are not applied until BACK is pressed, at which point the book is immediately re-paginated at the new settings, the page cache is cleared, and both the font size and font family are saved persistently.
+
+**Ping Test:** Pings the DHCP server that issued the current lease (or the default gateway if the lease can't be read) and `8.8.8.8`, three times each, and shows replies and average time. If only the first succeeds, the local network is fine but the internet connection is not. SELECT runs the test again; BACK returns to Settings.
+
+**Reboot:** The first SELECT asks for confirmation and the second restarts the device; PREV, NEXT, or BACK cancels. Like shutdown, it shows the startup screen first and is skipped when no real eInk panel is detected.
 
 **Per-book font preferences:** Each book independently remembers the font size and font family it was last read at. Opening a book restores its saved preferences automatically, repaginating if they differ from the current global settings.
 
@@ -1111,7 +1128,8 @@ PiBook/
     ├── transfer/
     │   ├── __init__.py
     │   ├── web_server.py           Flask web UI on port 8080
-    │   └── wifi_manager.py         NetworkManager wrapper (nmcli)
+    │   ├── wifi_manager.py         NetworkManager wrapper (nmcli)
+    │   └── network_test.py         Ping test (DHCP server + 8.8.8.8)
     │
     └── ui/
         ├── __init__.py

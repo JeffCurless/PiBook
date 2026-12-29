@@ -30,6 +30,9 @@ _display = None
 
 _show_queue: queue.Queue = queue.Queue(maxsize=1)
 
+# Longest show() waits for the display thread: an in-progress full refresh plus its own (~6.4 s each)
+_SHOW_TIMEOUT = 30
+
 # 1-bit conversion threshold (see [018]): PIL TrueType anti-aliasing produces
 # gray halos (~40-120) around strokes; 128 makes those halos black (too thick).
 # 180 discards the light fringe for more uniform stroke weights.
@@ -78,7 +81,7 @@ class _UC8179:
     the expensive power_up/init/LUT-load sequence.  The display worker thread
     calls power_down_if_idle() after config.DISPLAY_IDLE_POWERDOWN seconds
     with no new frames.  All panel access happens on the display worker
-    thread (the synchronous show() path is only used at shutdown).
+    thread, including frames from the synchronous show().
     """
 
     WIDTH  = 800
@@ -262,8 +265,8 @@ class _UC8179:
     def power_down_if_idle(self) -> None:
         """Power off the panel drive rails (POF) if currently powered. Idempotent.
 
-        Called by the display worker after the idle timeout, and by the
-        synchronous show() path so the panel is off before system shutdown.
+        Called by the display worker after the idle timeout, and after a
+        synchronous show() so the panel is off before system shutdown.
         """
         if self._powered:
             self._epd.power_down()
@@ -312,8 +315,9 @@ def _unpack_to_portrait(buf: bytes) -> Image.Image:
 def _show_worker() -> None:
     """Background display thread target.
 
-    Dequeues (frame, mode) pairs from _show_queue — frame is either a prepared
-    PIL Image or a packed DTM buffer (bytes) — and refreshes the panel.  When
+    Dequeues (frame, mode, done) from _show_queue — frame is either a prepared
+    PIL Image or a packed DTM buffer (bytes) — and refreshes the panel.  done is
+    None, or an Event from show(): the panel is then powered down and the Event set.  When
     no frame arrives for config.DISPLAY_IDLE_POWERDOWN seconds, the panel is
     powered down; 0 powers down immediately after every refresh.  In mock
     mode, frames are saved as PNG instead.
@@ -323,9 +327,9 @@ def _show_worker() -> None:
     while True:
         try:
             if _MOCK or idle_timeout <= 0:
-                frame, mode = _show_queue.get()
+                frame, mode, done = _show_queue.get()
             else:
-                frame, mode = _show_queue.get(timeout=idle_timeout)
+                frame, mode, done = _show_queue.get(timeout=idle_timeout)
         except queue.Empty:
             _display.power_down_if_idle()
             continue
@@ -342,8 +346,10 @@ def _show_worker() -> None:
             _display.display_packed(frame, mode=mode)
         else:
             _display.display(frame, mode=mode)
-        if idle_timeout <= 0:
+        if idle_timeout <= 0 or done:
             _display.power_down_if_idle()
+        if done:
+            done.set()
         log.debug("Display worker finished in %.1fs.", time.monotonic() - t0)
 
 
@@ -402,16 +408,30 @@ def show(image: Image.Image, *, mode: str | None = None, mock_path: str = "/tmp/
     """Push a PIL Image to the display (blocking). mode overrides config.DISPLAY_REFRESH_MODE.
 
     Powers the panel down afterwards — this synchronous path is only used for
-    shutdown/clear, where the panel must not be left driven.
+    shutdown/reboot/clear, where the panel must not be left driven.  The refresh
+    runs on the display thread, after any refresh already in progress, so two
+    threads never drive the panel at once (see ISSUES.md [036]).
     """
     if _MOCK:
         image.save(mock_path)
         log.info("Mock display: saved to %s", mock_path)
         return
-    image = _prepare_image(image)
-    _display.display(image, mode=mode)
-    _display.power_down_if_idle()
-    log.debug("Display updated.")
+    done = threading.Event()
+    _enqueue(_prepare_image(image), mode, done)
+    if done.wait(_SHOW_TIMEOUT):
+        log.debug("Display updated.")
+    else:
+        # Give up rather than let a stuck panel block the system shutdown
+        log.error("Display did not finish refreshing within %ds.", _SHOW_TIMEOUT)
+
+
+def _enqueue(frame: "Image.Image | bytes", mode: str | None, done: threading.Event | None = None) -> None:
+    """Hand a prepared frame to the display thread, dropping any unshown pending frame."""
+    try:
+        _show_queue.get_nowait()
+    except queue.Empty:
+        pass
+    _show_queue.put((frame, mode, done))
 
 
 def async_show(frame: "Image.Image | bytes", *, mode: str | None = None) -> None:
@@ -427,11 +447,7 @@ def async_show(frame: "Image.Image | bytes", *, mode: str | None = None) -> None
         frame = _prepare_image(frame)
         log.debug("Image prepared in %.1fms (now %dx%d).",
                   (time.monotonic() - t0) * 1000, frame.width, frame.height)
-    try:
-        _show_queue.get_nowait()
-    except queue.Empty:
-        pass
-    _show_queue.put((frame, mode))
+    _enqueue(frame, mode)
 
 
 def clear(color=(255, 255, 255)) -> None:
