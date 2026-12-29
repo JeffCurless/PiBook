@@ -8,17 +8,19 @@ Intended to run as a background daemon thread.
 """
 
 import logging
-import os
-import socket
+import sqlite3
 import threading
 from pathlib import Path
+from types import ModuleType
 from typing import Callable, Optional
 
 from flask import Flask, jsonify, request, send_file, render_template_string
+from flask.typing import ResponseReturnValue
 
 import config
-from storage import library_db
 from formats import SUPPORTED_EXTENSIONS
+from storage import library_db
+from transfer.wifi_manager import get_local_ip
 
 log = logging.getLogger(__name__)
 
@@ -204,7 +206,10 @@ async function loadCurrentStatus() {
     const data = await res.json();
     const el = document.getElementById('current-info');
     if (data.connected) {
-      el.innerHTML = 'Currently connected to <strong>' + data.ssid + '</strong> &mdash; ' + data.ip;
+      // Network names are chosen by strangers: insert as text, never as HTML
+      const name = document.createElement('strong');
+      name.textContent = data.ssid;
+      el.replaceChildren('Currently connected to ', name, ' \u2014 ' + data.ip);
     } else {
       el.textContent = 'Not connected.';
     }
@@ -326,22 +331,10 @@ setStatus('Enter an SSID or select a saved network below.', 'info');
 """
 
 
-def _get_local_ip() -> str:
-    """Return the host's outbound IPv4 address via a dummy UDP socket to 8.8.8.8."""
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    try:
-        s.connect(("8.8.8.8", 80))
-        return s.getsockname()[0]
-    except Exception:
-        return "127.0.0.1"
-    finally:
-        s.close()
-
-
-def create_app(
-    on_library_changed: Optional[Callable] = None,
-    wifi_mgr=None,
-    on_wifi_connected: Optional[Callable] = None,
+def create_app(  # pylint: disable=too-many-locals,too-many-statements
+    on_library_changed: Optional[Callable[[], None]] = None,
+    wifi_mgr: Optional[ModuleType] = None,
+    on_wifi_connected: Optional[Callable[[str], None]] = None,
 ) -> Flask:
     """Create the Flask application."""
     app = Flask(__name__)
@@ -352,24 +345,25 @@ def create_app(
     formats_str = ", ".join(e.upper().lstrip(".") for e in exts)
 
     @app.route("/")
-    def index():
+    def index() -> ResponseReturnValue:
         """Serve the book library management HTML page."""
         return render_template_string(_HTML, accept=accept, formats=formats_str)
 
     @app.route("/api/books")
-    def api_books():
+    def api_books() -> ResponseReturnValue:
         """Return all library books as a JSON array."""
         books = [dict(row) for row in library_db.list_books()]
         return jsonify(books)
 
     @app.route("/api/upload", methods=["POST"])
-    def api_upload():
-        """Accept a book file upload, save it to BOOKS_DIR, rescan the library, and notify the app."""
+    def api_upload() -> ResponseReturnValue:
+        """Save an uploaded book to BOOKS_DIR, rescan the library, and notify the app."""
         if "file" not in request.files:
             return jsonify({"error": "No file in request"}), 400
 
         f = request.files["file"]
-        fname = f.filename or "upload"
+        # The client chooses this name: drop any directories so it can't leave BOOKS_DIR
+        fname = Path((f.filename or "").replace("\\", "/")).name
         ext = Path(fname).suffix.lower()
 
         if ext not in SUPPORTED_EXTENSIONS:
@@ -395,7 +389,7 @@ def create_app(
         return jsonify({"message": f"Uploaded: {dest.name}"}), 200
 
     @app.route("/api/download/<int:book_id>")
-    def api_download(book_id: int):
+    def api_download(book_id: int) -> ResponseReturnValue:
         """Send the book file as a download attachment, or 404 if not found."""
         row = library_db.get_book(book_id)
         if not row:
@@ -403,11 +397,11 @@ def create_app(
         return send_file(row["path"], as_attachment=True)
 
     @app.route("/api/books/<int:book_id>", methods=["DELETE"])
-    def api_delete(book_id: int):
+    def api_delete(book_id: int) -> ResponseReturnValue:
         """Delete a book from the DB, its file from disk, and its page cache; notify the app."""
         try:
             ok = library_db.delete_book(book_id)
-        except Exception as e:
+        except (OSError, sqlite3.Error) as e:
             log.error("Delete book id=%d failed: %s", book_id, e)
             return jsonify({"error": str(e)}), 500
         if not ok:
@@ -418,47 +412,47 @@ def create_app(
 
     # ── WiFi configuration routes ─────────────────────────────────────────
 
-    def _wifi_unavailable():
+    def _wifi_unavailable() -> ResponseReturnValue:
         """Return a 503 JSON error response for when NetworkManager is not available."""
         return jsonify({"error": "NetworkManager not available"}), 503
 
     @app.route("/wifi")
-    def wifi_page():
+    def wifi_page() -> ResponseReturnValue:
         """Serve the WiFi configuration HTML page, or a 503 if NetworkManager is unavailable."""
         if wifi_mgr is None or not wifi_mgr.is_available():
             return "<h2>NetworkManager not available on this device.</h2>", 503
         return render_template_string(_WIFI_HTML, port=config.WEB_PORT)
 
     @app.route("/wifi/current")
-    def wifi_current():
+    def wifi_current() -> ResponseReturnValue:
         """Return current WiFi connection status as JSON."""
         if wifi_mgr is None or not wifi_mgr.is_available():
             return _wifi_unavailable()
         return jsonify(wifi_mgr.get_status())
 
     @app.route("/wifi/profiles")
-    def wifi_profiles():
+    def wifi_profiles() -> ResponseReturnValue:
         """Return saved NetworkManager WiFi profile names as a JSON array."""
         if wifi_mgr is None or not wifi_mgr.is_available():
             return _wifi_unavailable()
         return jsonify(wifi_mgr.get_saved_profiles())
 
     @app.route("/wifi/scan")
-    def wifi_scan():
+    def wifi_scan() -> ResponseReturnValue:
         """Return available WiFi networks as a JSON array sorted by signal strength."""
         if wifi_mgr is None or not wifi_mgr.is_available():
             return _wifi_unavailable()
         return jsonify(wifi_mgr.scan_networks())
 
     @app.route("/wifi/status")
-    def wifi_status():
+    def wifi_status() -> ResponseReturnValue:
         """Return the latest async connection attempt result as JSON."""
         if wifi_mgr is None or not wifi_mgr.is_available():
             return _wifi_unavailable()
         return jsonify(wifi_mgr.get_connect_result())
 
     @app.route("/wifi/connect", methods=["POST"])
-    def wifi_connect():
+    def wifi_connect() -> ResponseReturnValue:
         """Start an async connection to a new WiFi network using the provided ssid and password."""
         if wifi_mgr is None or not wifi_mgr.is_available():
             return _wifi_unavailable()
@@ -468,7 +462,7 @@ def create_app(
         if not ssid:
             return jsonify({"error": "ssid required"}), 400
 
-        def _on_done(new_ip):
+        def _on_done(new_ip: Optional[str]) -> None:
             """Stop the hotspot and notify the app when the async connection finishes."""
             if new_ip:
                 wifi_mgr.stop_hotspot()
@@ -479,7 +473,7 @@ def create_app(
         return jsonify({"status": "connecting"}), 202
 
     @app.route("/wifi/connect-saved", methods=["POST"])
-    def wifi_connect_saved():
+    def wifi_connect_saved() -> ResponseReturnValue:
         """Activate a saved NetworkManager profile in the background using stored credentials."""
         if wifi_mgr is None or not wifi_mgr.is_available():
             return _wifi_unavailable()
@@ -488,7 +482,7 @@ def create_app(
         if not profile:
             return jsonify({"error": "profile required"}), 400
 
-        def _on_done(new_ip):
+        def _on_done(new_ip: Optional[str]) -> None:
             """Stop the hotspot and notify the app when the async connection finishes."""
             if new_ip:
                 wifi_mgr.stop_hotspot()
@@ -499,7 +493,7 @@ def create_app(
         return jsonify({"status": "connecting"}), 202
 
     @app.route("/wifi/hotspot/start", methods=["POST"])
-    def wifi_hotspot_start():
+    def wifi_hotspot_start() -> ResponseReturnValue:
         """Start a WiFi hotspot via NetworkManager and return SSID, password, and URL."""
         if wifi_mgr is None or not wifi_mgr.is_available():
             return _wifi_unavailable()
@@ -512,7 +506,7 @@ def create_app(
         })
 
     @app.route("/wifi/hotspot/stop", methods=["POST"])
-    def wifi_hotspot_stop():
+    def wifi_hotspot_stop() -> ResponseReturnValue:
         """Tear down the PiBook WiFi hotspot and remove its NetworkManager profile."""
         if wifi_mgr is None or not wifi_mgr.is_available():
             return _wifi_unavailable()
@@ -522,26 +516,25 @@ def create_app(
     return app
 
 
-class WebServer:
+class WebServer:  # pylint: disable=too-few-public-methods
     """Manages the Flask server in a background daemon thread."""
 
     def __init__(
         self,
-        on_library_changed: Optional[Callable] = None,
-        wifi_mgr=None,
-        on_wifi_connected: Optional[Callable] = None,
-    ):
+        on_library_changed: Optional[Callable[[], None]] = None,
+        wifi_mgr: Optional[ModuleType] = None,
+        on_wifi_connected: Optional[Callable[[str], None]] = None,
+    ) -> None:
         """Create the Flask app and resolve the local IP; call start() to begin serving."""
         self._app = create_app(on_library_changed, wifi_mgr, on_wifi_connected)
         self._thread: Optional[threading.Thread] = None
-        self.ip = _get_local_ip()
+        self.ip = get_local_ip()
 
     def start(self) -> str:
         """Start the web server. Returns the device IP address."""
-        def run():
+        def run() -> None:
             """Suppress werkzeug request logs and start Flask's WSGI server on all interfaces."""
-            import logging as _log
-            _log.getLogger("werkzeug").setLevel(logging.WARNING)
+            logging.getLogger("werkzeug").setLevel(logging.WARNING)
             self._app.run(host="0.0.0.0", port=config.WEB_PORT, debug=False, use_reloader=False)
 
         self._thread = threading.Thread(target=run, daemon=True, name="web-server")

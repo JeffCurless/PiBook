@@ -20,7 +20,7 @@ def _output(cmd: list[str], timeout: float) -> str:
     """Return a command's stdout in the C locale, or "" if it can't run or times out."""
     try:
         return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
-                              env={**os.environ, "LC_ALL": "C"}).stdout
+                              check=False, env={**os.environ, "LC_ALL": "C"}).stdout
     except (OSError, subprocess.SubprocessError) as e:
         log.warning("%s failed: %s", cmd[0], e)
         return ""
@@ -35,7 +35,8 @@ def find_dhcp_server() -> tuple[str, str]:
     route = _output(["ip", "-4", "route", "show", "default"], timeout=5)
     dev = re.search(r"\bdev (\S+)", route)
     if dev:
-        lease = _output(["nmcli", "-t", "-f", "DHCP4.OPTION", "dev", "show", dev.group(1)], timeout=5)
+        lease = _output(["nmcli", "-t", "-f", "DHCP4.OPTION", "dev", "show", dev.group(1)],
+                        timeout=5)
         server = re.search(r"dhcp_server_identifier = (\S+)", lease)
         if server:
             return "DHCP server", server.group(1)
@@ -59,11 +60,11 @@ def ping(host: str) -> str:
     return f"{result} \u2022 {float(avg.group(1)):.0f} ms average" if avg else result
 
 
-def run() -> list[dict]:
+def run() -> list[dict[str, str]]:
     """Ping both targets in parallel; return list-screen items (title + result subtitle)."""
     targets = [find_dhcp_server(), ("Internet", INTERNET_HOST)]
 
-    def check(target: tuple[str, str]) -> dict:
+    def check(target: tuple[str, str]) -> dict[str, str]:
         """Ping one (label, ip) target and format it as a list-screen item."""
         label, ip = target
         result = ping(ip) if ip else "FAILED \u2022 not connected to a network"

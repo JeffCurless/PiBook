@@ -1,0 +1,37 @@
+# Settings for the development tools only; PiBook itself is not an installable package.
+# See "Code Checks" in README.md.
+
+[tool.pylint.main]
+source-roots = ["src"]
+
+[tool.pylint.format]
+max-line-length = 120
+
+[tool.pylint.basic]
+good-names = ["i", "j", "k", "_", "W", "H"]     # W, H: canvas size in the renderer
+
+# Drawing code passes coordinates, sizes, and fonts around, so allow more than pylint's
+# defaults. Functions beyond these limits carry their own "pylint: disable" comment.
+[tool.pylint.design]
+max-args = 10
+max-positional-arguments = 10
+max-locals = 25
+max-branches = 15
+max-statements = 65
+
+[tool.mypy]
+strict = true
+mypy_path = "src"
+explicit_package_bases = true
+
+[[tool.mypy.overrides]]
+module = ["adafruit_epd.*", "board", "busio", "digitalio", "gpiozero", "striprtf.*", "ebooklib.*", "pymupdf", "qrcode.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["striprtf.*", "pymupdf"]
+follow_imports = "skip"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

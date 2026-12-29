@@ -192,7 +192,9 @@ src/
 │
 ├── formats/
 │   ├── __init__.py         get_reader() factory, SUPPORTED_EXTENSIONS set
-│   ├── base.py             BookReader abstract base class + BookMeta dataclass
+│   ├── base.py             BookReader and TextBookReader base classes + BookMeta dataclass
+│   ├── paginator.py        Splits paragraphs into display pages; block sentinels
+│   ├── html_text.py        Paragraph extraction from HTML (EPUB and HTML readers)
 │   ├── epub_reader.py      EPUB 2/3 reader (ebooklib + BeautifulSoup4)
 │   ├── pymupdf_reader.py   Multi-format reader (PDF/MOBI/FB2/CBZ/CBR/XPS)
 │   ├── txt_reader.py       Plain text and HTML reader
@@ -233,7 +235,7 @@ PiBook runs four concurrent threads plus the main thread:
 
 All button callbacks acquire `App._lock` (a `threading.Lock`) before modifying application state or triggering a display refresh. This prevents race conditions between simultaneous button presses and the sleep watchdog.
 
-The display hardware push takes ~6.4s for a full refresh (~1.1s fast, ~1s partial — see §4.1). `uc8179_driver.async_show()` hands the prepared image off to a background `display` worker thread via a single-slot queue and returns immediately, so button callbacks are never blocked waiting for the ePaper panel to finish refreshing. If a new frame arrives before the previous one completes, the stale pending frame is silently dropped and replaced — only the most recent frame is ever shown.
+The display hardware push takes ~6.4s for a full refresh (~1.1s fast, ~1s partial — see §4.1). `uc8179_driver.async_show()` hands the prepared image off to a background `display` worker thread via a single-slot queue and returns immediately, so button callbacks are never blocked waiting for the ePaper panel to finish refreshing. If a new frame arrives before the previous one completes, the stale pending frame is silently dropped and replaced — only the most recent frame is ever shown. The final screen before a shutdown or reboot goes through the same thread. A failed refresh is logged, and the next frame starts from a full power-up.
 
 ---
 
@@ -339,7 +341,7 @@ LIGHT_GRAY = (200, 200, 200)  # list selection highlight, progress bar bg → wh
 2. Liberation Serif/Sans from the system font directories
 3. FreeSerif/FreeSans
 4. DejaVu Serif/Sans
-5. Pillow's built-in bitmap default (fallback, no TrueType required)
+5. Pillow's built-in font (fallback, no font files required)
 
 ### 4.4 Page Cache
 
@@ -351,7 +353,7 @@ LIGHT_GRAY = (200, 200, 200)  # list selection highlight, progress bar bg → wh
 
 The Raspberry Pi Zero 2 W has 512 MB of RAM shared between the OS, Python runtime, all loaded libraries, and the running application. A single 480×800 RGB image is 1.15 MB uncompressed — far more than the packed 48 KB buffers, but still small enough that caching only the last 16 pages in memory is a deliberate limit, not a hardware ceiling. The disk PNG cache holds the full book's rendered pages at whatever size the microSD card allows, since the card is 1000× cheaper than RAM.
 
-The cache is invalidated (cleared entirely, both layers) when the font size or family changes. Per-book font settings are remembered in the database, so the correct cache entries are used automatically on re-open.
+Both layers are cleared when the font size or family changes, and a book's entries are dropped when its file changes. A damaged PNG (e.g. power lost mid-write) counts as a miss and is rendered again.
 
 **Look-ahead pre-rendering:** After every page display, `App._start_prerender()` spawns a daemon thread that renders pages N+1 and N−1 into both cache layers while the display hardware is busy with the current update. The next PREV or NEXT press is then almost always a memory hit.
 
@@ -361,7 +363,7 @@ The cache is invalidated (cleared entirely, both layers) when the font size or f
 
 ### 5.1 Format Reader Architecture
 
-All format readers implement the `BookReader` abstract base class from `src/formats/base.py`:
+All format readers implement the `BookReader` abstract base class from `src/formats/base.py`. Readers that produce text extend `TextBookReader`, which adds the shared caching, pagination, and page access, so they only implement `_parse()` (read the file, fill in the metadata, return paragraphs):
 
 ```python
 class BookReader(ABC):
@@ -396,7 +398,7 @@ The `get_reader(path)` factory in `src/formats/__init__.py` maps file extensions
 | Format | Extension(s) | Reader Class | Library |
 |--------|-------------|--------------|---------|
 | EPUB 2 & 3 | `.epub` | `EPUBReader` | `ebooklib` + `beautifulsoup4` |
-| PDF | `.pdf` | `PyMuPDFReader` | `PyMuPDF` (fitz) |
+| PDF | `.pdf` | `PyMuPDFReader` | `PyMuPDF` |
 | MOBI / AZW / AZW3 | `.mobi`, `.azw`, `.azw3` | `PyMuPDFReader` | `PyMuPDF` |
 | FictionBook 2 | `.fb2` | `PyMuPDFReader` | `PyMuPDF` |
 | Comic Book ZIP | `.cbz` | `PyMuPDFReader` | `PyMuPDF` |
@@ -411,11 +413,13 @@ The `get_reader(path)` factory in `src/formats/__init__.py` maps file extensions
 
 **EPUB vs PyMuPDF:** EPUBReader uses `ebooklib` natively rather than PyMuPDF's EPUB support because `ebooklib` provides richer chapter-level metadata, table of contents extraction, and cover image access. PyMuPDF is used as a fallback for all other formats due to its exceptional breadth of support.
 
+**HTML text extraction:** `html_text.html_blocks()` walks the document in order and returns each piece of text exactly once, however deeply blocks are nested. EPUB chapters follow the spine (reading order), not the order of files in the archive.
+
 **Markdown features:** `MDReader` supports headings (h1–h4 with page breaks on h1/h2), tables (rendered as monospaced grids), GitHub-flavored alert callouts (`> [!NOTE]`, `> [!WARNING]`, etc.), code blocks, ordered and unordered lists, blockquotes, and horizontal rules (page breaks).
 
 ### 5.3 Text Pagination Algorithm
 
-Text pagination happens at `load()` time, not at render time, so that `page_count()` is immediately available for the progress bar. The algorithm lives in `epub_reader._paginate_paragraphs()` and is shared by all text-based readers.
+Text pagination happens at `load()` time, not at render time, so that `page_count()` is immediately available for the progress bar. The algorithm lives in `paginate()` in `src/formats/paginator.py` and is shared by all text-based readers.
 
 **Algorithm:**
 
@@ -442,11 +446,16 @@ Text pagination happens at `load()` time, not at render time, so that `page_coun
 
 ```python
 def _is_scanned(self) -> bool:
-    """If fewer than half of the first 5 pages have meaningful text, treat as scanned."""
-    sample = min(5, self._doc.page_count)
-    text_pages = sum(1 for i in range(sample)
-                     if len(self._doc[i].get_text().strip()) >= 50)
-    return text_pages < sample // 2
+    """Heuristic: if most of the first few pages have very little text, assume scanned."""
+    doc = self._document
+    if doc.page_count == 0:
+        return False
+    sample_pages = min(5, doc.page_count)
+    text_pages = sum(
+        1 for i in range(sample_pages)
+        if len(doc[i].get_text().strip()) >= _MIN_TEXT_CHARS
+    )
+    return text_pages < max(1, sample_pages // 2)
 ```
 
 Comic book formats (`.cbz`, `.cbr`) always use image mode. Scanned PDFs auto-detect to image mode.
@@ -700,7 +709,7 @@ The web page at `/wifi` lets the user connect to a new network by typing an SSID
 
 **Reboot:** The first SELECT asks for confirmation and the second restarts the device; PREV, NEXT, or BACK cancels. Like shutdown, it shows the startup screen first and is skipped when no real eInk panel is detected.
 
-**Per-book font preferences:** Each book independently remembers the font size and font family it was last read at. Opening a book restores its saved preferences automatically, repaginating if they differ from the current global settings.
+**Font settings are app-wide:** Every book opens at the current font size and family, whether they were changed in Settings or with SELECT in the reader. Only the page position is per-book.
 
 ---
 
@@ -750,7 +759,7 @@ Running the `ALTER TABLE` statements unconditionally (catching and ignoring the 
 
 For each file found:
 - **Unchanged** (path in DB and `file_sig` matches `stat()` result) — skipped entirely. No file I/O beyond the stat call.
-- **Changed** (path in DB but sig differs) — re-parsed to update metadata and page count.
+- **Changed** (path in DB but sig differs) — re-parsed to update metadata and page count, and its cached pages are discarded.
 - **New** (path not in DB) — parsed, inserted with sig.
 - **Missing** (in DB but file deleted) — record removed.
 
@@ -772,7 +781,7 @@ Reading position and font settings are saved together in `reading_state`, at fou
 
 A hard power loss mid-session loses at most the position since the last of these events.
 
-On book open, `get_reading_state(book_id)` returns `page_index`, `font_size`, and `font_family`. If non-zero/non-empty values are stored, they override the global defaults and the book is re-paginated at those settings before displaying. This means each book can be read at a different size and family, and the preferences are remembered indefinitely.
+On book open, only `page_index` from `get_reading_state(book_id)` is used (limited to the current page count); the font comes from the app-wide setting. The font columns record what the book was last read at. A database error while saving is logged and never blocks closing, sleeping, or shutting down.
 
 ---
 
@@ -1031,6 +1040,17 @@ that happens to be a Raspberry Pi itself) never powers it off for real. See `ISS
 
 The keyboard reader uses `tty.setraw()` for single-keypress input without Enter. Press `Ctrl+C` to exit.
 
+### Code Checks
+
+```bash
+pip install -r requirements-dev.txt    # in the .venv
+python -m pytest                       # all off-hardware tests (~40 s)
+pylint src/*.py src/*/*.py tests/*.py
+mypy src tests                         # strict: every function must have types
+```
+
+Run these from the project root. Tests never touch real hardware, `~/.pibook`, or `~/Books`, and any attempt to run an OS command (such as a reboot) fails the test. `tests/test_eink_bonnet.py` drives a real panel, so `pytest` skips it; run it by hand on the reader.
+
 **Testing a format reader in isolation:**
 
 ```python
@@ -1065,6 +1085,8 @@ PiBook/
 ├── ISSUES.md                       Open and resolved bug/limitation tracker
 ├── CLAUDE.md                       Guidance for AI-assisted development
 ├── requirements.txt                Python package dependencies
+├── requirements-dev.txt            Adds the test and code-checking tools
+├── pyproject.toml                  Settings for pylint, mypy, and pytest
 ├── setup.sh                        Source install, for developing on the reader itself
 ├── packaging/                      Builds the .deb (build_deb.sh, install/remove steps, pinned libraries)
 │
@@ -1094,7 +1116,15 @@ PiBook/
 │                                   to override system fonts
 │
 ├── tests/
+│   ├── conftest.py                 Isolates tests from hardware, your home folder, and OS commands
+│   ├── test_app.py                 State machine, sleep, shutdown/reboot, startup
+│   ├── test_buttons.py             GPIO wiring and keyboard mock
+│   ├── test_config.py              Settings, preferences, fonts
+│   ├── test_display.py             Display driver and display thread, with a stand-in panel
+│   ├── test_formats.py             Every book format, and the paginator
 │   ├── test_renderer_mock.py       Off-hardware renderer tests
+│   ├── test_storage.py             Library database and page caches
+│   ├── test_transfer.py            Web server, WiFi manager, ping test
 │   └── test_eink_bonnet.py         Hardware-only display tests (Pi only)
 │
 └── src/
@@ -1108,7 +1138,9 @@ PiBook/
     │
     ├── formats/
     │   ├── __init__.py             get_reader() factory, SUPPORTED_EXTENSIONS
-    │   ├── base.py                 BookReader ABC, BookMeta dataclass
+    │   ├── base.py                 BookReader and TextBookReader base classes, BookMeta dataclass
+    │   ├── paginator.py            Splits paragraphs into display pages; block sentinels
+    │   ├── html_text.py            Paragraph extraction from HTML
     │   ├── epub_reader.py          EPUB 2/3 (ebooklib + BeautifulSoup4)
     │   ├── pymupdf_reader.py       PDF, MOBI, AZW, FB2, CBZ, CBR, XPS (PyMuPDF)
     │   ├── txt_reader.py           Plain text and HTML
@@ -1148,11 +1180,11 @@ All dependencies are listed in `requirements.txt`. The table below explains why 
 | `adafruit-blinka` | latest | Hardware abstraction layer for CircuitPython libraries on Linux | Required by `adafruit-circuitpython-epd` to access SPI/GPIO on Raspberry Pi |
 | `adafruit-circuitpython-epd` | latest | ePaper display driver for the UC8179 controller | Official Adafruit CircuitPython EPD library; `power_up()` / `write_ram()` / `update()` are the only sequence confirmed to drive this panel |
 | `lgpio` | ≥ 0.2 | GPIO backend for gpiozero on Bookworm | Replaces the deprecated `RPi.GPIO` on 64-bit Pi OS; requires `liblgpio-dev` and `swig` to build |
-| `pillow` | ≥ 10.0.0 | Image composition and font rendering | Industry standard PIL fork; used for all screen rendering |
+| `pillow` | ≥ 10.1.0 | Image composition and font rendering | Industry standard PIL fork; used for all screen rendering |
 | `ebooklib` | ≥ 0.18 | EPUB 2/3 parsing | Most complete Python EPUB library; handles spine, TOC, and metadata |
 | `beautifulsoup4` | ≥ 4.12 | HTML parsing within EPUB chapters | Required by ebooklib for XHTML content extraction |
 | `gpiod` | ≥ 2.0 | GPIO access for `adafruit-blinka` | Needed by Blinka on Raspberry Pi but not declared as its dependency |
-| `PyMuPDF` | ≥ 1.24.0, < 2 | PDF, MOBI, FB2, CBZ, CBR, XPS | Single library supporting 9 formats; renders to PIL Image natively |
+| `PyMuPDF` | ≥ 1.24.3, < 2 | PDF, MOBI, FB2, CBZ, CBR, XPS | Single library supporting 9 formats; renders to PIL Image natively |
 | `striprtf` | ≥ 0.0.26 | RTF to plain text conversion | Lightweight; no native Python RTF library with better support exists |
 | `markdown-it-py` | ≥ 3.0 | Markdown parsing | Spec-compliant CommonMark parser with table extension; produces a token stream that MDReader walks to emit sentinel-tagged paragraphs |
 | `gpiozero` | ≥ 2.0 | GPIO button handling | Official Raspberry Pi recommended library; Pythonic API, no cleanup needed |
@@ -1169,8 +1201,8 @@ The modular architecture is designed to make common extensions straightforward.
 
 **Adding a new ebook format:**
 
-1. Create `src/formats/myformat_reader.py` inheriting from `BookReader`
-2. Implement `load()`, `page_count()`, and `get_page()`
+1. Create `src/formats/myformat_reader.py` inheriting from `TextBookReader`
+2. Implement `_parse()`: fill in `self._meta` and return the paragraphs (for image-based pages, implement `BookReader` directly)
 3. Add the file extension mapping to `_FORMAT_MAP` in `src/formats/__init__.py`
 
 That's it — the factory, library scanner, and web uploader all use `SUPPORTED_EXTENSIONS` automatically.
@@ -1216,8 +1248,8 @@ Set `power.sleep_timeout: 0` in `config/settings.yaml`.
 - **Temperature sensitivity.** UC8179 refresh times are rated at 25°C. In cold environments (below ~10°C) refreshes may take significantly longer.
 - **MOBI/AZW DRM.** Files purchased from Amazon with DRM enabled cannot be opened. Only DRM-free MOBI/AZW files are supported.
 - **Book loading time.** Opening a book at a font size/family combination it hasn't been read at before requires paginating the full text, which takes 5–10 seconds on a Zero 2 W. The display shows the previous screen during this time. (Struct cache misses re-parse; see `ISSUES.md` [022] for the disk-JSON-on-every-hit issue even on cache hits.)
-- **No fonts in the repo.** The `.deb` bundles Liberation fonts, but a source checkout does not. If system Liberation fonts are not installed, Pillow's bitmap fallback is used (no TrueType quality). Install with `sudo apt install fonts-liberation`.
-- **Several caching/rendering inefficiencies remain open** — see `ISSUES.md` [022] (struct cache has no in-memory layer), [023] (splash/sleep images re-decoded every render), [025] (EPUB paragraph double-counting), [028] (unnecessary RGB promotion before image resize), [029] (library list reloaded from DB on every navigation).
+- **No fonts in the repo.** The `.deb` bundles Liberation fonts, but a source checkout does not. If system Liberation fonts are not installed, Pillow's built-in font is used, and page breaks are only estimated. Install with `sudo apt install fonts-liberation`.
+- **Several caching/rendering inefficiencies remain open** — see `ISSUES.md` [022] (struct cache has no in-memory layer), [023] (splash/sleep images re-decoded every render), [028] (unnecessary RGB promotion before image resize), [029] (library list reloaded from DB on every navigation).
 
 **Planned improvements:**
 

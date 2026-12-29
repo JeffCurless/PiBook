@@ -13,6 +13,8 @@ import logging
 import threading
 from collections import OrderedDict
 from pathlib import Path
+from typing import Optional
+
 from PIL import Image
 
 import config
@@ -21,7 +23,7 @@ log = logging.getLogger(__name__)
 
 # LRU of packed display buffers. 48 KB each; 16 entries ≈ 0.75 MB.
 _MEM_CAPACITY = 16
-_mem: "OrderedDict[tuple, bytes]" = OrderedDict()
+_mem: "OrderedDict[tuple[int, int, int, str], bytes]" = OrderedDict()
 _mem_lock = threading.Lock()
 
 
@@ -38,29 +40,34 @@ def _cache_path(book_id: int, page_index: int, font_size: int, font_family: str)
     return config.CACHE_DIR / f"{book_id}_{h}.png"
 
 
-def get(book_id: int, page_index: int, font_size: int, font_family: str) -> "Image.Image | None":
-    """Return the cached PIL Image for this page/font combination, or None on miss or read error."""
+def get(book_id: int, page_index: int, font_size: int, font_family: str) -> Optional[Image.Image]:
+    """Return the cached PIL Image for this page/font combination, or None on miss or read error.
+
+    The image is fully decoded here, so a damaged file is a miss rather than a failure later.
+    """
     path = _cache_path(book_id, page_index, font_size, font_family)
     if path.exists():
         try:
-            return Image.open(path)
-        except Exception as e:
+            with Image.open(path) as img:
+                return img.copy()
+        except (OSError, ValueError, SyntaxError) as e:  # PIL raises SyntaxError for bad PNGs
             log.warning("Cache read error for %s: %s", path, e)
             path.unlink(missing_ok=True)
     return None
 
 
-def put(book_id: int, page_index: int, font_size: int, font_family: str, image: Image.Image) -> None:
-    """Write image to the disk cache as a PNG. Logs a warning and returns silently on write error."""
+def put(book_id: int, page_index: int, font_size: int, font_family: str,
+        image: Image.Image) -> None:
+    """Write image to the disk cache as a PNG. Logs a warning on write error."""
     config.CACHE_DIR.mkdir(parents=True, exist_ok=True)
     path = _cache_path(book_id, page_index, font_size, font_family)
     try:
         image.save(str(path), "PNG")
-    except Exception as e:
+    except (OSError, ValueError) as e:
         log.warning("Cache write error for %s: %s", path, e)
 
 
-def get_packed(book_id: int, page_index: int, font_size: int, font_family: str) -> "bytes | None":
+def get_packed(book_id: int, page_index: int, font_size: int, font_family: str) -> Optional[bytes]:
     """Return the in-memory packed display buffer for this page, or None on miss."""
     key = (book_id, page_index, font_size, font_family)
     with _mem_lock:
@@ -70,7 +77,8 @@ def get_packed(book_id: int, page_index: int, font_size: int, font_family: str) 
         return buf
 
 
-def put_packed(book_id: int, page_index: int, font_size: int, font_family: str, buf: bytes) -> None:
+def put_packed(book_id: int, page_index: int, font_size: int, font_family: str,
+               buf: bytes) -> None:
     """Store a packed display buffer in the memory layer, evicting the least recently used."""
     key = (book_id, page_index, font_size, font_family)
     with _mem_lock:

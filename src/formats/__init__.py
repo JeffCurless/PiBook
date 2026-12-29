@@ -1,6 +1,8 @@
 """Book format detection and reader factory."""
 
+import importlib
 from pathlib import Path
+
 from .base import BookReader
 
 # Extension → reader class (lazy imports to avoid loading all deps at startup)
@@ -34,7 +36,6 @@ def get_reader(path: str) -> BookReader:
         raise ValueError(f"Unsupported format: {ext}")
 
     module_name, class_name = _FORMAT_MAP[ext].rsplit(".", 1)
-    import importlib
     mod = importlib.import_module(f".{module_name}", package=__name__)
-    cls = getattr(mod, class_name)
-    return cls(path)
+    reader: BookReader = getattr(mod, class_name)(path)
+    return reader
