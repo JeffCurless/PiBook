@@ -102,8 +102,8 @@ class _UC8179:
         Also initializes _last_buf (previous-frame bytes used in partial mode),
         _powered (panel drive rails on), and _lut_mode (which LUT is loaded).
         """
-        # Only installed on the reader
-        # pylint: disable=import-outside-toplevel,import-error
+        # Only installed on the reader; board picks its pins at import, so pylint cannot see them
+        # pylint: disable=import-outside-toplevel,import-error,no-member
         import board
         import busio
         import digitalio

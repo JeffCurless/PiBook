@@ -39,11 +39,10 @@ echo i2c-dev > "$STAGE/usr/lib/modules-load.d/pibook.conf"
 # ── Python libraries ─────────────────────────────────────────────────────────
 python3 -m venv "$WORK/venv"
 PIP=("$WORK/venv/bin/pip" --disable-pip-version-check)
-grep -v '^lgpio' "$ROOT/requirements.txt" > "$WORK/requirements.txt"
 CONSTRAIN=()
 [ -f "$LOCK" ] && CONSTRAIN=(-c "$LOCK")
 "${PIP[@]}" install -q --only-binary=:all: --no-compile --target "$APP/lib" \
-    "${CONSTRAIN[@]}" -r "$WORK/requirements.txt"
+    "${CONSTRAIN[@]}" -r "$ROOT/requirements.txt"
 
 # lgpio has no PyPI wheel for every Python version; fall back to the OS package's files
 if ! "${PIP[@]}" install -q --only-binary=:all: --no-deps --no-compile --target "$APP/lib" \

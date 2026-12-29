@@ -1,0 +1,4 @@
+# Everything PiBook needs on the reader itself. lgpio drives the real GPIO pins, and may
+# have to be compiled (needs swig and liblgpio-dev), so other machines leave it out.
+-r requirements.txt
+lgpio>=0.2

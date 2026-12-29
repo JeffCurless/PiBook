@@ -5,7 +5,7 @@ Run on the Raspberry Pi Zero 2 W with the bonnet installed:
     python tests/test_eink_bonnet.py
 
 Requirements:
-    pip install -r requirements.txt
+    pip install -r requirements-pi.txt
     sudo raspi-config  # Interface Options -> SPI -> Enable
 
 Pin assignments (bonnet 6418 fixed):
@@ -221,7 +221,7 @@ def main() -> int:
 
     if not test_imports():
         print("\nAbort: missing libraries.")
-        print("  pip install -r requirements.txt")
+        print("  pip install -r requirements-pi.txt")
         return 1
 
     # Show hardware/mock status immediately so we know where we stand

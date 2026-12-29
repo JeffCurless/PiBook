@@ -44,7 +44,7 @@ source "$VENV/bin/activate"
 # 4. Python dependencies
 echo "[4/8] Installing Python packages..."
 pip install --upgrade pip -q
-pip install -r "$SCRIPT_DIR/requirements.txt" -q
+pip install -r "$SCRIPT_DIR/requirements-pi.txt" -q
 
 # 5. Create books directory
 echo "[5/8] Creating Books directory at $BOOKS_DIR..."

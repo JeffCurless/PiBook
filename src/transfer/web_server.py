@@ -19,6 +19,7 @@ from flask.typing import ResponseReturnValue
 
 import config
 from formats import SUPPORTED_EXTENSIONS
+from formats.drm import DRM_MESSAGE, is_protected
 from storage import library_db
 from transfer.wifi_manager import get_local_ip
 
@@ -45,6 +46,7 @@ _HTML = """<!DOCTYPE html>
   .del { color: #cc2222; cursor: pointer; background: none; border: none; font-size: .9rem; }
   .formats { font-size: .8rem; color: #888; margin-top: .5rem; }
   #status { margin: .5rem 0; color: green; font-weight: bold; min-height: 1.4em; }
+  #status .err { color: #cc2222; }
 </style>
 </head>
 <body>
@@ -101,12 +103,22 @@ async function uploadFiles() {
   if (!input.files.length) { alert('Select a file first.'); return; }
   const status = document.getElementById('status');
   status.textContent = 'Uploading...';
+  const results = [];
   for (const file of input.files) {
-    const fd = new FormData();
-    fd.append('file', file);
-    const res = await fetch('/api/upload', { method: 'POST', body: fd });
-    const data = await res.json();
-    status.textContent = data.message || data.error;
+    const line = document.createElement('div');
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      const res = await fetch('/api/upload', { method: 'POST', body: fd });
+      const data = await res.json();
+      line.textContent = data.message || data.error;
+      if (!res.ok) line.className = 'err';
+    } catch (e) {
+      line.textContent = file.name + ': upload failed.';
+      line.className = 'err';
+    }
+    results.push(line);
+    status.replaceChildren(...results);
   }
   loadBooks();
 }
@@ -379,6 +391,10 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
             counter += 1
 
         f.save(str(dest))
+        if is_protected(str(dest)):
+            dest.unlink()
+            log.warning("Rejected upload %s: %s", fname, DRM_MESSAGE)
+            return jsonify({"error": f"{fname}: {DRM_MESSAGE}. It was not added."}), 422
         log.info("Uploaded: %s", dest)
 
         # Rescan library
@@ -386,6 +402,9 @@ def create_app(  # pylint: disable=too-many-locals,too-many-statements
         if on_library_changed:
             on_library_changed()
 
+        # A file that failed to load is still listed, with no pages
+        if any(row["path"] == str(dest) and not row["total_pages"] for row in library_db.list_books()):
+            return jsonify({"error": f"{dest.name}: uploaded, but PiBook could not read any pages from it."}), 422
         return jsonify({"message": f"Uploaded: {dest.name}"}), 200
 
     @app.route("/api/download/<int:book_id>")

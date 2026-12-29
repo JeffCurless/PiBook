@@ -18,6 +18,7 @@ from PIL import Image
 
 import config
 from .base import BookMeta, TextBookReader
+from .drm import ProtectedBookError, is_protected
 
 log = logging.getLogger(__name__)
 
@@ -67,6 +68,8 @@ class PyMuPDFReader(TextBookReader):
 
     def _parse(self) -> list[str]:
         """Open the document and read its metadata; return its text unless it is image-based."""
+        if is_protected(self.path):
+            raise ProtectedBookError()
         self._doc = pymupdf.open(self.path)
         ext = Path(self.path).suffix.lower()
         meta: dict[str, Any] = self._doc.metadata or {}  # pylint: disable=no-member

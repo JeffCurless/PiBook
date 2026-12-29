@@ -3,6 +3,7 @@
 import io
 import subprocess
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Optional
@@ -86,6 +87,20 @@ def test_upload_stays_in_books_dir(client: FlaskClient, books: Path, name: str) 
 def test_upload_rejects_other_files(client: FlaskClient, books: Path, name: str) -> None:
     assert _upload(client, name).status_code == 400
     assert not list(books.iterdir())
+
+
+def test_upload_rejects_protected_book(
+    client: FlaskClient, books: Path, changed: MagicMock, mobi_header: Callable[[int], bytes]
+) -> None:
+    response = _upload(client, "a.azw", mobi_header(2))
+    assert response.status_code == 422 and "DRM" in response.get_json()["error"]
+    assert not list(books.iterdir()) and not library_db.list_books()
+    changed.assert_not_called()
+
+
+def test_upload_reports_unreadable_book(client: FlaskClient) -> None:
+    response = _upload(client, "a.epub", b"junk")
+    assert response.status_code == 422 and "could not read" in response.get_json()["error"]
 
 
 def test_upload_without_file(client: FlaskClient) -> None:

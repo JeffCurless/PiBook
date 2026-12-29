@@ -81,7 +81,7 @@ PiBook exists to answer a simple question: why should a device that reads text f
 | SPDT toggle/slide switch | 1 | Manual power cutoff, wired between PowerBoost `EN` and `GND` (see §2.3, `docs/hardware_wiring.md`) | [adafruit.com/product/805](https://www.adafruit.com/product/805) (breadboard-friendly slide) or [adafruit.com/product/3221](https://www.adafruit.com/product/3221) (panel-mount toggle) |
 | Micro-USB cable | 1 | Charging cable into the PowerBoost's own micro-USB jack (independent of the Pi's USB port) | — |
 
-Software: Raspberry Pi OS Lite (64-bit) — [raspberrypi.com/software](https://www.raspberrypi.com/software/operating-systems/). Python package dependencies are listed in `requirements.txt` and installed by `setup.sh`.
+Software: Raspberry Pi OS Lite (64-bit) — [raspberrypi.com/software](https://www.raspberrypi.com/software/operating-systems/). Python package dependencies are listed in `requirements.txt` (plus `requirements-pi.txt` for the reader) and installed by `setup.sh`.
 
 ### 2.2 GPIO Pinout and Button Wiring
 
@@ -339,7 +339,7 @@ The `get_reader(path)` factory in `src/formats/__init__.py` maps file extensions
 | Rich Text Format | `.rtf` | `RTFReader` | `striprtf` |
 | Markdown | `.md`, `.markdown`, `.mdown`, `.mkd` | `MDReader` | `markdown-it-py` |
 
-**MOBI/AZW note:** PyMuPDF can open unencrypted MOBI and AZW files purchased DRM-free or side-loaded. Files protected by Amazon's DRM cannot be opened and will produce an error.
+**MOBI/AZW note:** PyMuPDF can open unencrypted MOBI and AZW files purchased DRM-free or side-loaded. Files protected by Amazon's DRM cannot be opened: the upload page rejects them with an explanation, and selecting one that was copied over another way shows the reason in the library list.
 
 **EPUB vs PyMuPDF:** EPUBReader uses `ebooklib` natively rather than PyMuPDF's EPUB support because `ebooklib` provides richer chapter-level metadata, table of contents extraction, and cover image access. PyMuPDF is used as a fallback for all other formats due to its exceptional breadth of support.
 
@@ -873,6 +873,7 @@ PiBook/
 ├── ISSUES.md                       Open and resolved bug/limitation tracker
 ├── CLAUDE.md                       Guidance for AI-assisted development
 ├── requirements.txt                Python package dependencies
+├── requirements-pi.txt             Adds the GPIO library needed on the reader
 ├── requirements-dev.txt            Adds the test and code-checking tools
 ├── pyproject.toml                  Settings for pylint, mypy, and pytest
 ├── setup.sh                        Source install, for developing on the reader itself
@@ -931,6 +932,7 @@ PiBook/
     │   ├── __init__.py             get_reader() factory, SUPPORTED_EXTENSIONS
     │   ├── base.py                 BookReader and TextBookReader base classes, BookMeta dataclass
     │   ├── paginator.py            Splits paragraphs into display pages; block sentinels
+    │   ├── drm.py                  Detects DRM-protected MOBI/AZW files
     │   ├── html_text.py            Paragraph extraction from HTML
     │   ├── epub_reader.py          EPUB 2/3 (ebooklib + BeautifulSoup4)
     │   ├── pymupdf_reader.py       PDF, MOBI, AZW, FB2, CBZ, CBR, XPS (PyMuPDF)
@@ -964,7 +966,7 @@ PiBook/
 
 ## 14. Dependencies
 
-All dependencies are listed in `requirements.txt`. The table below explains why each package was chosen.
+All dependencies are listed in `requirements.txt`, except `lgpio`, which only the reader needs and is in `requirements-pi.txt`. The table below explains why each package was chosen.
 
 | Package | Version | Purpose | Rationale |
 |---------|---------|---------|-----------|

@@ -4,6 +4,7 @@ import sqlite3
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Optional
 from unittest.mock import MagicMock
@@ -108,8 +109,27 @@ def test_book_that_cannot_be_opened(ui: Harness, books: Path) -> None:
     library_db.scan_books()
     ui.press("ss")
     assert ui.state() == State.LIBRARY
+    assert ui.app._books[0]["author"] == "This file cannot be opened"
+    assert ui.modes[-1] == "partial"
     ui.app._open_book(12345)
     assert ui.state() == State.LIBRARY
+
+
+def test_protected_book_says_why(ui: Harness, books: Path, mobi_header: Callable[[int], bytes]) -> None:
+    (books / "a.azw").write_bytes(mobi_header(2))
+    library_db.scan_books()
+    ui.press("ss")
+    assert ui.state() == State.LIBRARY
+    assert "DRM" in ui.app._books[0]["author"]
+
+
+def test_resuming_a_broken_book_stays_home(ui: Harness, books: Path) -> None:
+    (books / "bad.epub").write_bytes(b"junk")
+    library_db.scan_books()
+    bad = next(row["id"] for row in library_db.list_books() if row["title"] == "bad")
+    library_db.save_reading_state(bad, 0)
+    ui.press("n")
+    assert ui.state() == State.HOME
 
 
 def test_font_change_in_reader(ui: Harness) -> None:

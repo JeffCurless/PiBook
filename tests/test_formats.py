@@ -2,6 +2,7 @@
 
 import io
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +15,7 @@ import config
 import text_style
 from formats import SUPPORTED_EXTENSIONS, get_reader
 from formats.base import TextBookReader
+from formats.drm import is_protected
 from formats.html_text import html_blocks
 from formats.md_reader import _md_to_paragraphs
 from formats.paginator import (
@@ -47,6 +49,23 @@ def test_every_supported_extension_has_a_reader() -> None:
 def test_unsupported_extension_is_rejected() -> None:
     with pytest.raises(ValueError, match="Unsupported format"):
         get_reader("book.docx")
+
+
+@pytest.mark.parametrize("name, encryption, expected", [
+    ("a.azw", 2, True), ("a.MOBI", 1, True), ("a.azw3", 0, False), ("a.txt", 2, False)])
+def test_drm_detection(
+    tmp_path: Path, mobi_header: Callable[[int], bytes], name: str, encryption: int, expected: bool
+) -> None:
+    path = tmp_path / name
+    path.write_bytes(mobi_header(encryption))
+    assert is_protected(str(path)) is expected
+
+
+@pytest.mark.parametrize("data", [b"", b"junk"])
+def test_drm_detection_ignores_damaged_files(tmp_path: Path, data: bytes) -> None:
+    path = tmp_path / "a.mobi"
+    path.write_bytes(data)
+    assert not is_protected(str(path))
 
 
 def test_page_access(tmp_path: Path) -> None:

@@ -166,6 +166,24 @@ their own hardware, not a code change. See `docs/readonly_os_setup.md` for the f
 
 ---
 
+### [039] Books that cannot be opened failed silently
+
+**Severity:** Medium — the upload page reported success, and selecting the book did nothing
+**Affects:** `src/formats/`, `src/transfer/web_server.py`, `src/ui/app.py`
+**Status:** Fixed
+
+**Description:**
+A DRM-protected `.azw` uploaded with a success message, was listed with 0 pages, and did nothing when
+selected. The reason was only in the log, as PyMuPDF's generic "Failed to open file".
+
+**Resolution:**
+- `formats/drm.py` reads the encryption type from the MOBI header. PiBook does not decrypt such files.
+- The upload page rejects protected files, and reports any other file that yields no pages. When several
+  files are uploaded, each gets its own result line instead of overwriting the one before.
+- Selecting a book that fails to open shows the reason under its title in the library list.
+
+---
+
 ### [038] Bugs found in the full code review
 
 **Severity:** High — includes a file-write hole in the web upload and states only a restart could fix

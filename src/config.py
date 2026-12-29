@@ -9,7 +9,7 @@ import yaml
 
 log = logging.getLogger(__name__)
 
-VERSION = "0.4.3"
+VERSION = "0.4.4"
 
 PROJECT_ROOT = Path(__file__).parent.parent
 # Part of every page/struct cache key. Bump when pagination or page rendering

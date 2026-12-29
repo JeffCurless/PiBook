@@ -26,6 +26,7 @@ import config
 from display import renderer, uc8179_driver
 from formats import get_reader
 from formats.base import BookMeta, BookReader
+from formats.drm import ProtectedBookError
 from storage import library_db, page_cache
 from transfer import network_test, wifi_manager
 
@@ -409,6 +410,8 @@ class App:  # pylint: disable=too-many-instance-attributes
             # load() may have opened a file/zip handle before failing — release it
             # rather than leaving it referenced (and open) until the next book opens.
             self._release_reader()
+            self._show_open_error(book_id, str(e) if isinstance(e, ProtectedBookError)
+                                  else "This file cannot be opened")
             return
 
         self._current_book_id = book_id
@@ -420,6 +423,15 @@ class App:  # pylint: disable=too-many-instance-attributes
                  self._font_size, self._font_family)
         self._state = State.READER
         self._refresh_display()
+
+    def _show_open_error(self, book_id: int, message: str) -> None:
+        """Show why a book did not open, in place of its author, until the library is reloaded."""
+        if self._state != State.LIBRARY:
+            return
+        for book in self._books:
+            if book["id"] == book_id:
+                book["author"] = message
+        self._refresh_display(refresh_mode="partial")
 
     def _close_book(self) -> None:
         """Save reading state, close the reader, and return to the LIBRARY screen."""
