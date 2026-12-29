@@ -17,7 +17,7 @@ from pathlib import Path
 # Ensure src/ is on the path when run directly
 sys.path.insert(0, str(Path(__file__).parent))
 
-import config  # noqa: E402 — must come after sys.path insert
+import config  # noqa: E402  pylint: disable=wrong-import-position
 
 _log_level = logging.DEBUG if config.get("logging", "debug", False) else logging.INFO
 logging.basicConfig(
@@ -28,8 +28,10 @@ logging.basicConfig(
 log = logging.getLogger("pibook")
 
 
-def main():
+def main() -> None:
     """Bootstrap PiBook: start library DB, web server, buttons, sleep watchdog, then UI."""
+    # Imported here so logging is configured before the display driver starts
+    # pylint: disable=import-outside-toplevel
     from ui.app import App
     from input.buttons import ButtonHandler
     from transfer.web_server import WebServer
@@ -66,7 +68,7 @@ def main():
     # Initialize and show first screen
     app.start()
 
-    log.info("PiBook ready. Web UI: http://%s:8080", ip)
+    log.info("PiBook ready. Web UI: http://%s:%d", ip, config.WEB_PORT)
 
     # Block main thread — gpiozero and Flask run on their own threads
     try:

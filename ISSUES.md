@@ -26,7 +26,7 @@ Add a module-level `dict` (or single-slot `(key, value)` pair) holding the most 
 ### [023] Splash and sleep images re-decoded and LANCZOS-resized on every render
 
 **Severity:** High — 200–600 ms of wasted image processing per HOME or SLEEP screen visit
-**Affects:** `src/display/renderer.py` (`render_home_screen()` line 481, `render_sleep_screen()` line 438)
+**Affects:** `src/display/renderer.py` (`render_home_screen()`, `render_sleep_screen()`)
 **Status:** Open
 
 **Description:**
@@ -37,24 +37,10 @@ Store the scaled result in a module-level variable (e.g. `_splash_cache: Image.I
 
 ---
 
-### [025] _collect_paragraphs() double-counts nested elements — p inside div found twice
-
-**Severity:** Medium — doubles paginator font measurements and inflates page counts for most EPUBs
-**Affects:** `src/formats/epub_reader.py` (`_collect_paragraphs()` line 182)
-**Status:** Open
-
-**Description:**
-`soup.find_all(["p", "h1", "h2", "h3", "h4", "li", "div"])` returns both a `<div>` and each `<p>` nested inside it. `elem.get_text()` on the `<div>` returns the full inner text including its `<p>` children. There is no check to skip elements whose parent is already in the result set. A chapter with 200 paragraphs inside a wrapper `<div>` produces ~400 entries in `all_paragraphs`, doubling all `_count_wrapped_lines()` calls and paginator work, and producing approximately twice the correct page count.
-
-**Resolution:**
-Remove `"div"` from the `find_all` list and use it only as a fallback for elements that are not already covered by the other tags. Alternatively, filter out elements whose nearest block-level ancestor is already in the result set.
-
----
-
 ### [028] render_image_page() promotes grayscale to RGB before LANCZOS resize — 3× extra work
 
 **Severity:** Low — unnecessary memory and CPU overhead for image-based books (CBZ, PDF)
-**Affects:** `src/display/renderer.py` (`render_image_page()` line 371)
+**Affects:** `src/display/renderer.py` (`render_image_page()`)
 **Status:** Open
 
 **Description:**
@@ -70,7 +56,7 @@ scaled = page_image.convert("L").resize((new_w, new_h), Image.LANCZOS).convert("
 ### [029] _goto_library() reloads all books from DB on every navigation including back-from-reader
 
 **Severity:** Low — unnecessary SELECT * + row deserialization on every library open
-**Affects:** `src/ui/app.py` (`_goto_library()` line 251), `src/storage/library_db.py` (`list_books()`)
+**Affects:** `src/ui/app.py` (`_goto_library()`), `src/storage/library_db.py` (`list_books()`)
 **Status:** Open
 
 **Description:**
@@ -177,6 +163,56 @@ their own hardware, not a code change. See `docs/readonly_os_setup.md` for the f
 ---
 
 ## Closed
+
+---
+
+### [038] Bugs found in the full code review
+
+**Severity:** High — includes a file-write hole in the web upload and states only a restart could fix
+**Affects:** `src/transfer/`, `src/ui/app.py`, `src/storage/`, `src/formats/`, `src/display/`, `src/config.py`, `src/input/buttons.py`
+**Status:** Fixed
+
+**Web and WiFi**
+- An uploaded file named like `../x.txt` was written outside the books folder. Directories are now dropped.
+- The WiFi page inserted the network name as HTML, so a hostile SSID could run a script. It is now plain text.
+- Network and profile names containing a colon were cut short (`nmcli -t` escapes them as `\:`).
+
+**Getting stuck**
+- Going to sleep twice made SLEEP its own previous state, so no button could wake the device.
+- Deleting the open book from the web page while the device slept left the user unable to leave the reader.
+- One failed refresh ended the display thread, freezing the screen until restart.
+- A damaged `prefs.yaml` (power lost while saving) stopped PiBook from starting. It is now ignored, and
+  the file is replaced in one step when saving.
+- A database error while saving the position could block closing a book or shutting down.
+- Ctrl+C did not exit mock mode, because raw keyboard input delivers it as an ordinary character.
+
+**Wrong pages**
+- EPUB chapters followed the order of files in the archive instead of the reading order.
+- Replacing a book file kept showing the old text at other font sizes.
+- A cached page truncated by power loss could never be displayed again.
+- Changing the font during pre-rendering could cache a page under the wrong font.
+- One-page scanned PDFs opened as a blank page.
+- The widest cell in each table column lost its last character.
+
+**Resolution:** each is fixed and covered by a test, except the pre-render and SSID cases, where the test
+checks the guard rather than reproducing the failure. `LAYOUT_VERSION` is now 3, so all books are
+paginated again when next opened. Page counts change, so saved positions in EPUBs may shift.
+
+---
+
+### [025] _collect_paragraphs() double-counts nested elements — p inside div found twice
+
+**Severity:** High — text inside nested `<div>`s was shown two or more times
+**Affects:** `src/formats/epub_reader.py` (`_collect_paragraphs()`)
+**Status:** Fixed
+
+**Description:**
+`soup.find_all(["p", "h1", "h2", "h3", "h4", "li", "div"])` returns both a `<div>` and each `<p>` nested inside it. `elem.get_text()` on the `<div>` returns the full inner text including its `<p>` children. There is no check to skip elements whose parent is already in the result set. A chapter with 200 paragraphs inside a wrapper `<div>` produces ~400 entries in `all_paragraphs`, doubling all `_count_wrapped_lines()` calls and paginator work, and producing approximately twice the correct page count.
+
+**Resolution:**
+`formats/html_text.py` walks the document in order and yields each piece of text once, including text
+that sits directly in a `<div>`, `<section>`, or `<blockquote>` beside nested paragraphs. The HTML reader
+had the same bug and uses the same code.
 
 ---
 

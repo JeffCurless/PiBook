@@ -1,0 +1,6 @@
+# Tools for testing and checking PiBook on a development machine
+-r requirements.txt
+mypy>=1.11
+pylint>=3.3
+pytest>=8.0
+types-PyYAML

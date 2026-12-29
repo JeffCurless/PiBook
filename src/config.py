@@ -1,15 +1,20 @@
 """Central configuration and constants for PiBook."""
 
+import logging
 import os
-import yaml
 from pathlib import Path
+from typing import Any
 
-VERSION = "0.4.1"
+import yaml
+
+log = logging.getLogger(__name__)
+
+VERSION = "0.4.3"
 
 PROJECT_ROOT = Path(__file__).parent.parent
 # Part of every page/struct cache key. Bump when pagination or page rendering
 # changes, so pages laid out by an older version are not reused.
-LAYOUT_VERSION = 2
+LAYOUT_VERSION = 3
 
 CONFIG_FILE = PROJECT_ROOT / "config" / "settings.yaml"
 ASSETS_DIR = PROJECT_ROOT / "assets"
@@ -65,52 +70,58 @@ SYSTEM_FONTS_MONO = [
 PREFS_PATH = Path(os.path.expanduser("~/.pibook/prefs.yaml"))
 
 
-def _load_settings():
+def _load_prefs() -> dict[str, dict[str, Any]]:
+    """Return the saved user preferences, or {} if there are none or the file is damaged.
+
+    A damaged file (e.g. power lost while writing) must not stop PiBook from starting.
+    """
+    if not PREFS_PATH.exists():
+        return {}
+    try:
+        prefs = yaml.safe_load(PREFS_PATH.read_text(encoding="utf-8")) or {}
+        return {section: dict(values) for section, values in prefs.items()}
+    except (OSError, ValueError, TypeError, AttributeError, yaml.YAMLError) as e:
+        log.warning("Ignoring unreadable preferences in %s: %s", PREFS_PATH, e)
+        return {}
+
+
+def _load_settings() -> dict[str, dict[str, Any]]:
     """Load settings.yaml then overlay ~/.pibook/prefs.yaml on top.
 
     Reads config/settings.yaml as the base config, then merges any saved user
     preferences from prefs.yaml section-by-section.  Called once at import time;
     result stored in the module-level _settings dict used by get() and set().
     """
-    base: dict = {}
+    base: dict[str, dict[str, Any]] = {}
     if CONFIG_FILE.exists():
-        with open(CONFIG_FILE) as f:
-            base = yaml.safe_load(f) or {}
+        base = yaml.safe_load(CONFIG_FILE.read_text(encoding="utf-8")) or {}
     # User prefs overlay the base config (persisted across restarts)
-    if PREFS_PATH.exists():
-        with open(PREFS_PATH) as f:
-            prefs = yaml.safe_load(f) or {}
-        for section, values in prefs.items():
-            if section not in base:
-                base[section] = {}
-            base[section].update(values)
+    for section, values in _load_prefs().items():
+        base.setdefault(section, {}).update(values)
     return base
 
 
 _settings = _load_settings()
 
 
-def get(section: str, key: str, default=None):
+def get(section: str, key: str, default: Any = None) -> Any:
     """Return a value from the in-memory settings dict, or default if not found."""
     return _settings.get(section, {}).get(key, default)
 
 
-def set(section: str, key: str, value, persist: bool = False) -> None:
+def set(  # pylint: disable=redefined-builtin
+    section: str, key: str, value: Any, persist: bool = False
+) -> None:
     """Update a setting in memory; write to prefs.yaml if persist=True."""
-    if section not in _settings:
-        _settings[section] = {}
-    _settings[section][key] = value
+    _settings.setdefault(section, {})[key] = value
     if persist:
         PREFS_PATH.parent.mkdir(parents=True, exist_ok=True)
-        prefs: dict = {}
-        if PREFS_PATH.exists():
-            with open(PREFS_PATH) as f:
-                prefs = yaml.safe_load(f) or {}
-        if section not in prefs:
-            prefs[section] = {}
-        prefs[section][key] = value
-        with open(PREFS_PATH, "w") as f:
-            yaml.dump(prefs, f, default_flow_style=False)
+        prefs = _load_prefs()
+        prefs.setdefault(section, {})[key] = value
+        # Replace the file in one step, so losing power can't leave it half-written
+        tmp = PREFS_PATH.with_suffix(".tmp")
+        tmp.write_text(yaml.dump(prefs, default_flow_style=False), encoding="utf-8")
+        tmp.replace(PREFS_PATH)
 
 
 def resolve_font(family: str = "serif", bold: bool = False) -> str:
@@ -129,7 +140,7 @@ def resolve_font(family: str = "serif", bold: bool = False) -> str:
     for path in candidates:
         if os.path.exists(path):
             return path
-    raise RuntimeError("No suitable font found. Install fonts-liberation: sudo apt install fonts-liberation")
+    raise RuntimeError("No suitable font found. Install one with: sudo apt install fonts-liberation")
 
 
 def resolve_image_path(key: str) -> Path:
@@ -149,27 +160,29 @@ def resolve_image_path(key: str) -> Path:
 
 
 # Shortcuts for commonly used values
-DISPLAY_WIDTH = get("display", "width", 800)
-DISPLAY_HEIGHT = get("display", "height", 480)
-DISPLAY_ROTATION = get("display", "rotation", 0)
-DISPLAY_CS_PIN      = get("display", "cs_pin", 8)
-DISPLAY_DC_PIN      = get("display", "dc_pin", 22)
-DISPLAY_RESET_PIN   = get("display", "reset_pin", 27)
-DISPLAY_BUSY_PIN    = get("display", "busy_pin", 17)
-DISPLAY_REFRESH_MODE = get("display", "refresh_mode", "full")
-DISPLAY_IDLE_POWERDOWN = get("display", "idle_powerdown", 60)  # seconds; 0 = power down after every refresh
-DISPLAY_SPI_BAUDRATE = get("display", "spi_baudrate", 8_000_000)  # Hz for bulk DTM writes (adafruit_epd inits the bus at 1 MHz)
+DISPLAY_WIDTH: int = get("display", "width", 480)
+DISPLAY_HEIGHT: int = get("display", "height", 800)
+DISPLAY_ROTATION: int = get("display", "rotation", -90)
+DISPLAY_CS_PIN: int = get("display", "cs_pin", 8)
+DISPLAY_DC_PIN: int = get("display", "dc_pin", 22)
+DISPLAY_RESET_PIN: int = get("display", "reset_pin", 27)
+DISPLAY_BUSY_PIN: int = get("display", "busy_pin", 17)
+DISPLAY_REFRESH_MODE: str = get("display", "refresh_mode", "full")
+# Seconds; 0 = power down after every refresh
+DISPLAY_IDLE_POWERDOWN: int = get("display", "idle_powerdown", 60)
+# Hz for bulk DTM writes (adafruit_epd inits the bus at 1 MHz)
+DISPLAY_SPI_BAUDRATE: int = get("display", "spi_baudrate", 8_000_000)
 
 BOOKS_DIR = Path(os.path.expanduser(get("storage", "books_dir", "~/Books")))
 CACHE_DIR = Path(os.path.expanduser(get("storage", "cache_dir", "~/.pibook/cache")))
 DB_PATH = Path(os.path.expanduser(get("storage", "db_path", "~/.pibook/library.db")))
 
-WEB_PORT = get("transfer", "web_port", 8080)
+WEB_PORT: int = get("transfer", "web_port", 8080)
 
-BTN_PREV = get("buttons", "prev", 5)
-BTN_NEXT = get("buttons", "next", 6)
-BTN_SELECT = get("buttons", "select", 16)
-BTN_BACK = get("buttons", "back", 24)
-BTN_POWER = get("buttons", "power", 15)
-BTN_DEBOUNCE = get("buttons", "debounce", 0.05)
-BTN_HOLD_TIME = get("buttons", "hold_time", 3.0)
+BTN_PREV: int = get("buttons", "prev", 5)
+BTN_NEXT: int = get("buttons", "next", 6)
+BTN_SELECT: int = get("buttons", "select", 16)
+BTN_BACK: int = get("buttons", "back", 24)
+BTN_POWER: int = get("buttons", "power", 15)
+BTN_DEBOUNCE: float = get("buttons", "debounce", 0.05)
+BTN_HOLD_TIME: float = get("buttons", "hold_time", 3.0)

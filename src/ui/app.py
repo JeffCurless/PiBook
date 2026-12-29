@@ -13,22 +13,28 @@ States:
 """
 
 import logging
+import sqlite3
 import subprocess
 import threading
 import time
 from enum import Enum, auto
-from typing import Optional
+from typing import Any, NamedTuple, Optional, Union
 
-from display import uc8179_driver, renderer
-from storage import library_db, page_cache
-from formats import get_reader
-from formats.base import BookReader, BookMeta
+from PIL import Image
+
 import config
+from display import renderer, uc8179_driver
+from formats import get_reader
+from formats.base import BookMeta, BookReader
+from storage import library_db, page_cache
+from transfer import network_test, wifi_manager
 
 log = logging.getLogger(__name__)
 
 
 class State(Enum):
+    """Every screen the app can be showing."""
+
     HOME = auto()
     LIBRARY = auto()
     READER = auto()
@@ -39,10 +45,38 @@ class State(Enum):
     SLEEP = auto()
 
 
-class App:
+class _PageKey(NamedTuple):
+    """Identifies one rendered page: the arguments of every page_cache lookup."""
+
+    book_id: int
+    page_index: int
+    font_size: int
+    font_family: str
+
+
+def _render_page(key: _PageKey, content: Union[list[str], Image.Image], total_pages: int,
+                 title: str) -> Image.Image:
+    """Render a book page (text or image) and store it in the disk cache."""
+    if isinstance(content, Image.Image):
+        img = renderer.render_image_page(content, key.page_index + 1, total_pages, title)
+    else:
+        img = renderer.render_text_page(content, key.page_index + 1, total_pages, title,
+                                        font_size=key.font_size, font_family=key.font_family)
+    page_cache.put(*key, img)
+    return img
+
+
+def _pack_page(key: _PageKey, img: Image.Image) -> bytes:
+    """Convert a page to its display buffer and store that in the memory cache."""
+    packed = uc8179_driver.pack_image(img)
+    page_cache.put_packed(*key, packed)
+    return packed
+
+
+class App:  # pylint: disable=too-many-instance-attributes
     """Main PiBook application state machine."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Initialize all state machine fields to HOME-screen defaults.
 
         Does not scan the library or draw anything; call start() to do that.
@@ -52,7 +86,7 @@ class App:
         self._lock = threading.Lock()
 
         # Library state
-        self._books = []
+        self._books: list[dict[str, Any]] = []
         self._lib_cursor = 0          # selected book index
 
         # Reader state
@@ -79,7 +113,7 @@ class App:
         self._wifi_password: str = ""
 
         # Network test state
-        self._network_results: Optional[list[dict]] = None   # None while the test is running
+        self._network_results: Optional[list[dict[str, str]]] = None   # None while the test is running
         self._network_run = 0         # identifies the latest test; older ones are ignored
 
         # Transfer
@@ -100,7 +134,7 @@ class App:
     # ------------------------------------------------------------------ button callbacks (thread-safe)
 
     def on_prev(self) -> None:
-        """Handle PREV button press: wake from sleep if sleeping, otherwise dispatch to _handle_prev()."""
+        """PREV button: wake if sleeping, otherwise run _handle_prev()."""
         self._bump_activity()
         with self._lock:
             if self._wake_if_sleeping():
@@ -108,7 +142,7 @@ class App:
             self._handle_prev()
 
     def on_next(self) -> None:
-        """Handle NEXT button press: wake from sleep if sleeping, otherwise dispatch to _handle_next()."""
+        """NEXT button: wake if sleeping, otherwise run _handle_next()."""
         self._bump_activity()
         with self._lock:
             if self._wake_if_sleeping():
@@ -116,7 +150,7 @@ class App:
             self._handle_next()
 
     def on_select(self) -> None:
-        """Handle SELECT button press: wake from sleep if sleeping, otherwise dispatch to _handle_select()."""
+        """SELECT button: wake if sleeping, otherwise run _handle_select()."""
         self._bump_activity()
         with self._lock:
             if self._wake_if_sleeping():
@@ -124,7 +158,7 @@ class App:
             self._handle_select()
 
     def on_back(self) -> None:
-        """Handle BACK button press: wake from sleep if sleeping, otherwise dispatch to _handle_back()."""
+        """BACK button: wake if sleeping, otherwise run _handle_back()."""
         self._bump_activity()
         with self._lock:
             if self._wake_if_sleeping():
@@ -145,7 +179,7 @@ class App:
     # ------------------------------------------------------------------ state handlers
 
     def _handle_prev(self) -> None:
-        """PREV action: scroll list cursor up, go to previous reader page, or decrease font size preview."""
+        """PREV action: move the list cursor up, turn back a page, or shrink the font preview."""
         if self._state == State.LIBRARY:
             if self._lib_cursor > 0:
                 self._lib_cursor -= 1
@@ -160,17 +194,10 @@ class App:
             self._move_settings_cursor(-1)
 
         elif self._state == State.FONT_PREVIEW:
-            sizes = renderer.FONT_SIZES
-            try:
-                idx = sizes.index(self._preview_font_size)
-            except ValueError:
-                idx = 2
-            if idx > 0:
-                self._preview_font_size = sizes[idx - 1]
-                self._refresh_display(refresh_mode="fast")
+            self._step_preview_size(-1)
 
     def _handle_next(self) -> None:
-        """NEXT action: resume last book (HOME), advance list/page, or increase font size preview."""
+        """NEXT action: resume last book (HOME), advance list/page, or enlarge the font preview."""
         if self._state == State.HOME:
             last = library_db.get_last_read_book()
             if last:
@@ -191,17 +218,10 @@ class App:
             self._move_settings_cursor(1)
 
         elif self._state == State.FONT_PREVIEW:
-            sizes = renderer.FONT_SIZES
-            try:
-                idx = sizes.index(self._preview_font_size)
-            except ValueError:
-                idx = 2
-            if idx < len(sizes) - 1:
-                self._preview_font_size = sizes[idx + 1]
-                self._refresh_display(refresh_mode="fast")
+            self._step_preview_size(1)
 
     def _handle_select(self) -> None:
-        """SELECT action: open library (HOME), open book, cycle font size, or invoke settings item."""
+        """SELECT action: open library or book, cycle fonts, or run the current screen's action."""
         if self._state == State.HOME:
             self._goto_library()
 
@@ -220,18 +240,14 @@ class App:
             self._refresh_display()
 
         elif self._state == State.WIFI_SETUP:
-            if self._wifi_mode == "hotspot":
-                from transfer import wifi_manager
-                threading.Thread(target=wifi_manager.stop_hotspot,
-                                 daemon=True, name="hotspot-stop").start()
-            self._goto_settings()
+            self._exit_wifi_setup()
 
         elif self._state == State.NETWORK_TEST:
             if self._network_results is not None:
                 self._start_network_test()
 
     def _handle_back(self) -> None:
-        """BACK action: open settings (HOME), go home, close book, apply font preview, or exit WiFi."""
+        """BACK action: open settings (HOME), or leave the current screen."""
         if self._state == State.HOME:
             self._goto_settings()
         elif self._state == State.LIBRARY:
@@ -257,11 +273,15 @@ class App:
         self._refresh_display()
 
     def _goto_library(self) -> None:
-        """Reload the book list from DB, reset the list cursor, transition to LIBRARY, and refresh."""
-        self._books = [dict(row) for row in library_db.list_books()]
-        self._lib_cursor = 0
+        """Show the library with a freshly loaded book list."""
+        self._load_library()
         self._state = State.LIBRARY
         self._refresh_display()
+
+    def _load_library(self) -> None:
+        """Reload the book list from the DB and move the cursor to the top."""
+        self._books = [dict(row) for row in library_db.list_books()]
+        self._lib_cursor = 0
 
     def _goto_settings(self) -> None:
         """Reset the settings cursor, transition to SETTINGS, and refresh the display."""
@@ -278,6 +298,15 @@ class App:
             self._settings_cursor = cursor
             self._reboot_armed = False
             self._refresh_display(refresh_mode="partial")
+
+    def _step_preview_size(self, delta: int) -> None:
+        """Change the previewed font size to the next larger or smaller one, if there is one."""
+        sizes = renderer.FONT_SIZES
+        current = self._preview_font_size
+        idx = (sizes.index(current) if current in sizes else 2) + delta
+        if 0 <= idx < len(sizes):
+            self._preview_font_size = sizes[idx]
+            self._refresh_display(refresh_mode="fast")
 
     def _goto_font_preview(self) -> None:
         """Enter font preview screen, initialised with the currently applied settings."""
@@ -306,7 +335,6 @@ class App:
         routable IP (not loopback).  If either is missing we start hotspot mode
         so the user can reach the web setup page from their phone.
         """
-        from transfer import wifi_manager
         if not wifi_manager.is_available():
             self._wifi_mode = "no_nmcli"
             self._wifi_ssid = ""
@@ -333,14 +361,12 @@ class App:
     def _exit_wifi_setup(self) -> None:
         """Leave WiFi setup screen; tears down hotspot in background if active."""
         if self._wifi_mode == "hotspot":
-            from transfer import wifi_manager
             threading.Thread(target=wifi_manager.stop_hotspot,
                              daemon=True, name="hotspot-stop").start()
         self._goto_settings()
 
     def _start_network_test(self) -> None:
         """Show the network test screen and ping in the background; results appear when ready."""
-        from transfer import network_test
         self._network_run += 1
         run_id = self._network_run
         self._network_results = None
@@ -372,21 +398,17 @@ class App:
         saved = library_db.get_reading_state(book_id)
 
         # Close any currently open book
-        if self._reader:
-            self._reader.close()
-            self._reader = None
+        self._release_reader()
 
         t0 = time.monotonic()
         try:
             self._reader = get_reader(row["path"])
             self._meta = self._reader.load(book_id)
-        except Exception as e:
+        except Exception as e:  # pylint: disable=broad-exception-caught  # parsers raise anything
             log.error("Failed to open book id=%d: %s", book_id, e)
             # load() may have opened a file/zip handle before failing — release it
             # rather than leaving it referenced (and open) until the next book opens.
-            if self._reader:
-                self._reader.close()
-                self._reader = None
+            self._release_reader()
             return
 
         self._current_book_id = book_id
@@ -401,11 +423,28 @@ class App:
 
     def _close_book(self) -> None:
         """Save reading state, close the reader, and return to the LIBRARY screen."""
+        self._save_position()
+        self._release_reader()
+        self._goto_library()
+
+    def _save_position(self) -> None:
+        """Save the open book's page and font. A database error is logged, not raised.
+
+        Losing a position must never keep the reader from closing, sleeping, or shutting down.
+        """
+        if self._reader is None or self._current_book_id is None:
+            return
+        try:
+            library_db.save_reading_state(
+                self._current_book_id, self._page_index, self._font_size, self._font_family)
+        except sqlite3.Error as e:
+            log.error("Could not save position in book id=%d: %s", self._current_book_id, e)
+
+    def _release_reader(self) -> None:
+        """Close the open reader, if any, releasing its file handles."""
         if self._reader:
-            library_db.save_reading_state(self._current_book_id, self._page_index, self._font_size, self._font_family)
             self._reader.close()
             self._reader = None
-        self._goto_library()
 
     def _sleep(self) -> None:
         """Transition to SLEEP state and asynchronously push the sleep image to the display.
@@ -415,8 +454,7 @@ class App:
         SQLite ([024]); sleep, close, repaginate, and shutdown are the
         durability points.
         """
-        if self._reader and self._current_book_id is not None:
-            library_db.save_reading_state(self._current_book_id, self._page_index, self._font_size, self._font_family)
+        self._save_position()
         self._prev_state = self._state
         self._state = State.SLEEP
         log.info("Entering sleep")
@@ -452,9 +490,8 @@ class App:
         """
         log.info("Rebooting..." if reboot else "Shutting down...")
         command = ["sudo", "shutdown", "-r" if reboot else "-h", "now"]
-        if self._reader:
-            library_db.save_reading_state(self._current_book_id, self._page_index, self._font_size, self._font_family)
-            self._reader.close()
+        self._save_position()
+        self._release_reader()
         last = library_db.get_last_read_book()
         img = renderer.render_home_screen(
             recent_title=last["title"] if last else "",
@@ -466,7 +503,7 @@ class App:
             log.warning("No eInk panel detected (mock display) — skipping '%s' "
                         "so this machine isn't powered off or restarted for real.", " ".join(command))
         else:
-            subprocess.run(command)
+            subprocess.run(command, check=False)
 
     def _confirm_reboot(self) -> None:
         """Reboot on the second consecutive SELECT; the first only asks for confirmation."""
@@ -480,11 +517,8 @@ class App:
 
     def _show_reader_menu(self) -> None:
         """Cycle font sizes (SELECT in reader) and re-paginate the current book."""
-        sizes = [16, 18, 20, 22, 24, 28]
-        try:
-            idx = sizes.index(self._font_size)
-        except ValueError:
-            idx = 2
+        sizes = renderer.FONT_SIZES
+        idx = sizes.index(self._font_size) if self._font_size in sizes else 2
         self._font_size = sizes[(idx + 1) % len(sizes)]
         config.set("reader", "font_size", self._font_size, persist=True)
         page_cache.clear_all()
@@ -499,26 +533,37 @@ class App:
             if action:
                 action()
 
-    def _get_settings_items(self) -> list[dict]:
-        """Build and return the settings menu item list with current state labels and action callbacks."""
-        def rescan():
-            """Rescan the books directory for new or changed files and refresh the settings display."""
+    def _get_settings_items(self) -> list[dict[str, Any]]:
+        """Return the settings menu items: current labels plus an action callback for each."""
+        def rescan() -> None:
+            """Rescan the books directory for new or changed files and refresh the screen."""
             library_db.scan_books()
             self._refresh_display()
 
+        ip = self._web_ip if self._web_ip not in ("", "127.0.0.1") else "Not connected"
         return [
-            {"title": f"Font: {self._font_size}pt \u2022 {self._font_family.title()}", "subtitle": "SELECT to preview/change", "action": self._goto_font_preview},
-            {"title": f"WiFi: {self._web_ip if self._web_ip not in ('', '127.0.0.1') else 'Not connected'}", "subtitle": "SELECT to configure", "action": self._goto_wifi_setup},
-            {"title": "Rescan Library", "subtitle": "Find new books", "action": rescan},
-            {"title": "Ping Test", "subtitle": "Check the DHCP server and internet connection", "action": self._start_network_test},
-            {"title": "Reboot", "subtitle": "Press SELECT again to confirm" if self._reboot_armed else "Restart the device", "action": self._confirm_reboot},
+            {"title": f"Font: {self._font_size}pt \u2022 {self._font_family.title()}",
+             "subtitle": "SELECT to preview/change",
+             "action": self._goto_font_preview},
+            {"title": f"WiFi: {ip}",
+             "subtitle": "SELECT to configure",
+             "action": self._goto_wifi_setup},
+            {"title": "Rescan Library",
+             "subtitle": "Find new books",
+             "action": rescan},
+            {"title": "Ping Test",
+             "subtitle": "Check the DHCP server and internet connection",
+             "action": self._start_network_test},
+            {"title": "Reboot",
+             "subtitle": "Press SELECT again to confirm" if self._reboot_armed else "Restart the device",
+             "action": self._confirm_reboot},
         ]
 
     def _repaginate_current_book(self) -> None:
         """Re-load and re-paginate the current book after a font-size change.
 
         Saves the current page position, re-opens the reader (which re-runs
-        _paginate_paragraphs with the new font_size from config), then restores
+        the paginator with the new font_size from config), then restores
         the position (clamped to the new page count).
         """
         if self._reader is None or self._current_book_id is None:
@@ -526,30 +571,24 @@ class App:
         row = library_db.get_book(self._current_book_id)
         if not row:
             return
-        library_db.save_reading_state(self._current_book_id, self._page_index, self._font_size, self._font_family)
-        self._reader.close()
-        self._reader = None
+        self._save_position()
+        self._release_reader()
         try:
             self._reader = get_reader(row["path"])
             self._meta = self._reader.load(self._current_book_id)
             self._total_pages = self._reader.page_count()
-            saved = library_db.get_reading_state(self._current_book_id)
-            self._page_index = min(saved["page_index"], max(0, self._total_pages - 1))
+            self._page_index = min(self._page_index, max(0, self._total_pages - 1))
             log.info(
                 "Re-paginated at font_size=%d family=%s: %d pages, restored to page %d",
                 self._font_size, self._font_family, self._total_pages, self._page_index,
             )
-        except Exception as e:
+        except Exception as e:  # pylint: disable=broad-exception-caught  # parsers raise anything
             log.error("Failed to re-paginate book: %s", e)
-            # load() may have opened a file/zip handle before failing — close it
-            # explicitly rather than just dropping the reference.
-            if self._reader:
-                self._reader.close()
-            self._reader = None
+            self._release_reader()
 
     # ------------------------------------------------------------------ display
 
-    def _refresh_display(self, *, refresh_mode: str | None = None) -> None:
+    def _refresh_display(self, *, refresh_mode: Optional[str] = None) -> None:
         """Render current state and queue it for display.
 
         Rendering (PIL) happens here under the lock — it's fast (milliseconds).
@@ -572,10 +611,12 @@ class App:
                           (time.monotonic() - t0) * 1000, refresh_mode or "config")
                 uc8179_driver.async_show(img, mode=refresh_mode)
                 self._start_prerender()
-        except Exception as e:
+        except Exception as e:  # pylint: disable=broad-exception-caught  # keep buttons working
             log.error("Display refresh error: %s", e)
 
-    def _render_current_state(self):
+    def _render_current_state(  # pylint: disable=too-many-return-statements
+        self,
+    ) -> Union[Image.Image, bytes, None]:
         """Render the current FSM state and return a PIL Image, a packed display
         buffer (bytes, READER only), or None if no render is needed."""
         if self._state == State.HOME:
@@ -587,7 +628,7 @@ class App:
                 version=config.VERSION,
             )
 
-        elif self._state == State.LIBRARY:
+        if self._state == State.LIBRARY:
             items = [
                 {"title": b["title"], "subtitle": b["author"]}
                 for b in self._books
@@ -602,44 +643,23 @@ class App:
                 "Library",
             )
 
-        elif self._state == State.READER and self._reader:
+        if self._state == State.READER:
+            if self._reader is None or self._current_book_id is None:
+                return None
+            key = _PageKey(self._current_book_id, self._page_index,
+                           self._font_size, self._font_family)
             # Memory layer first: display-ready packed bytes, nothing left to do.
-            packed = page_cache.get_packed(
-                self._current_book_id, self._page_index, self._font_size, self._font_family
-            )
+            packed = page_cache.get_packed(*key)
             if packed:
                 return packed
-
-            img = page_cache.get(
-                self._current_book_id, self._page_index, self._font_size, self._font_family
-            )
+            img = page_cache.get(*key)
             if img is None:
-                page_content = self._reader.get_page(self._page_index)
-                book_title = self._meta.title if self._meta else ""
+                title = self._meta.title if self._meta else ""
+                img = _render_page(key, self._reader.get_page(self._page_index),
+                                   self._total_pages, title)
+            return _pack_page(key, img)
 
-                if self._reader.is_image_based:
-                    img = renderer.render_image_page(
-                        page_content,
-                        self._page_index + 1,
-                        self._total_pages,
-                        book_title,
-                    )
-                else:
-                    img = renderer.render_text_page(
-                        page_content,
-                        self._page_index + 1,
-                        self._total_pages,
-                        book_title,
-                        font_size=self._font_size,
-                        font_family=self._font_family,
-                    )
-                page_cache.put(self._current_book_id, self._page_index, self._font_size, self._font_family, img)
-
-            packed = uc8179_driver.pack_image(img)
-            page_cache.put_packed(self._current_book_id, self._page_index, self._font_size, self._font_family, packed)
-            return packed
-
-        elif self._state == State.SETTINGS:
+        if self._state == State.SETTINGS:
             items = self._get_settings_items()
             visible = self._visible_items(items, self._settings_cursor)
             return renderer.render_list_screen(
@@ -648,12 +668,12 @@ class App:
                 "Settings",
             )
 
-        elif self._state == State.FONT_PREVIEW:
+        if self._state == State.FONT_PREVIEW:
             return renderer.render_font_preview(
                 self._preview_font_size, self._preview_font_family
             )
 
-        elif self._state == State.WIFI_SETUP:
+        if self._state == State.WIFI_SETUP:
             return renderer.render_wifi_setup(
                 mode=self._wifi_mode,
                 ssid=self._wifi_ssid,
@@ -662,7 +682,7 @@ class App:
                 web_port=config.WEB_PORT,
             )
 
-        elif self._state == State.NETWORK_TEST:
+        if self._state == State.NETWORK_TEST:
             if self._network_results is None:
                 items = [{"title": "Testing...", "subtitle": "This takes a few seconds"}]
             else:
@@ -682,65 +702,44 @@ class App:
         display thread.  The lock is held only during get_page()
         (microseconds for text books), then released before the PIL work.
         """
-        if self._state != State.READER or self._reader is None:
+        if self._state != State.READER or self._reader is None or self._current_book_id is None:
             return
 
         # Snapshot state values — no shared mutable access inside the thread
-        book_id = self._current_book_id
-        page_index = self._page_index
+        current = _PageKey(self._current_book_id, self._page_index,
+                           self._font_size, self._font_family)
         total_pages = self._total_pages
-        font_size = self._font_size
-        font_family = self._font_family
 
         def _worker() -> None:
-            """Render and cache adjacent pages while the display is busy refreshing page N."""
-            for candidate in (page_index + 1, page_index - 1):
-                if candidate < 0 or candidate >= total_pages:
+            """Cache the adjacent pages while the display is busy refreshing the current one."""
+            for page_index in (current.page_index + 1, current.page_index - 1):
+                if not 0 <= page_index < total_pages:
                     continue
-                if page_cache.get_packed(book_id, candidate, font_size, font_family) is not None:
-                    continue  # display-ready buffer already cached, skip
-
-                img = page_cache.get(book_id, candidate, font_size, font_family)
-                if img is None:
-                    # Acquire lock briefly to call get_page() safely
-                    with self._lock:
-                        if self._current_book_id != book_id or self._reader is None:
-                            return  # user changed books — abort
-                        try:
-                            page_content = self._reader.get_page(candidate)
-                            title = self._meta.title if self._meta else ""
-                            is_image = self._reader.is_image_based
-                        except Exception as e:
-                            log.debug("Pre-render page %d/%d get_page failed: %s", candidate + 1, total_pages, e)
-                            return
-
-                    # PIL rendering is pure-Python — safe outside the lock
-                    try:
-                        if is_image:
-                            img = renderer.render_image_page(
-                                page_content, candidate + 1, total_pages, title
-                            )
-                        else:
-                            img = renderer.render_text_page(
-                                page_content, candidate + 1, total_pages, title,
-                                font_size=font_size,
-                                font_family=font_family,
-                            )
-                        page_cache.put(book_id, candidate, font_size, font_family, img)
-                    except Exception as e:
-                        log.debug("Pre-render page %d/%d render failed: %s", candidate + 1, total_pages, e)
-                        continue
-
                 try:
-                    packed = uc8179_driver.pack_image(img)
-                    page_cache.put_packed(book_id, candidate, font_size, font_family, packed)
-                    log.debug("Pre-rendered page %d/%d (book_id=%d)", candidate + 1, total_pages, book_id)
-                except Exception as e:
-                    log.debug("Pre-render page %d/%d pack failed: %s", candidate + 1, total_pages, e)
+                    self._prerender_page(current._replace(page_index=page_index), total_pages)
+                except Exception as e:  # pylint: disable=broad-exception-caught  # only an optimization
+                    log.debug("Pre-render of page %d/%d failed: %s", page_index + 1, total_pages, e)
 
         threading.Thread(target=_worker, daemon=True, name="prerender").start()
 
-    def _visible_items(self, items: list, cursor: int, page_size: int = 8) -> dict:
+    def _prerender_page(self, key: _PageKey, total_pages: int) -> None:
+        """Fill both cache layers for one page, unless they already hold it."""
+        if page_cache.get_packed(*key) is not None:
+            return
+        img = page_cache.get(*key)
+        if img is None:
+            # Hold the lock only to fetch the page: PIL rendering is safe outside it
+            with self._lock:
+                if (self._reader is None or self._current_book_id != key.book_id
+                        or (self._font_size, self._font_family) != (key.font_size, key.font_family)):
+                    return  # the user changed book or font — this page is no longer wanted
+                content = self._reader.get_page(key.page_index)
+                title = self._meta.title if self._meta else ""
+            img = _render_page(key, content, total_pages, title)
+        _pack_page(key, img)
+
+    def _visible_items(self, items: list[dict[str, Any]], cursor: int,
+                       page_size: int = 8) -> dict[str, Any]:
         """Return a windowed slice of items around cursor for list screens."""
         start = max(0, cursor - page_size + 1)
         end = start + page_size
@@ -764,11 +763,18 @@ class App:
             return
         while True:
             time.sleep(10)
-            if self._state not in (State.SLEEP,):
-                idle = time.monotonic() - self._last_activity
-                if idle >= self._sleep_timeout:
-                    with self._lock:
-                        self._sleep()
+            self._sleep_if_idle()
+
+    def _sleep_if_idle(self) -> None:
+        """Go to sleep if the inactivity timeout has passed.
+
+        The state is checked under the lock: sleeping twice would make SLEEP its own
+        previous state, and no button could wake the device.
+        """
+        with self._lock:
+            idle = time.monotonic() - self._last_activity
+            if self._state != State.SLEEP and idle >= self._sleep_timeout:
+                self._sleep()
 
     def set_web_ip(self, ip: str) -> None:
         """Store the web server's IP address for display on the home and settings screens."""
@@ -791,15 +797,19 @@ class App:
 
         If the currently-open book was deleted, close it and return to the
         library screen.  Otherwise the reader would be pointing at a file
-        that no longer exists on disk.
+        that no longer exists on disk.  If the device is asleep it stays
+        asleep, and wakes to the library.
         """
         with self._lock:
-            if self._state == State.READER and self._current_book_id is not None:
-                from storage import library_db as _ldb
-                if not _ldb.get_book(self._current_book_id):
-                    log.info("Currently open book was deleted — closing reader.")
-                    if self._reader:
-                        self._reader.close()
-                        self._reader = None
-                    self._current_book_id = None
-                    self._goto_library()
+            if self._reader is None or self._current_book_id is None:
+                return
+            if library_db.get_book(self._current_book_id):
+                return
+            log.info("Currently open book was deleted — closing reader.")
+            self._release_reader()
+            self._current_book_id = None
+            if self._state == State.SLEEP:
+                self._load_library()
+                self._prev_state = State.LIBRARY
+            else:
+                self._goto_library()

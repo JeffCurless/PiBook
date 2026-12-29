@@ -19,19 +19,28 @@ Bonnet 6418 fixed GPIO assignments (BCM):
 import logging
 import queue
 import threading
+import time
+from typing import Optional, Union
+
 from PIL import Image
 
 import config
 
 log = logging.getLogger(__name__)
 
+# A prepared PIL Image, or a packed 1-bit buffer from pack_image()
+Frame = Union[Image.Image, bytes]
+
 _MOCK = False
-_display = None
+_display: "Optional[_UC8179]" = None  # pylint: disable=invalid-name
 
-_show_queue: queue.Queue = queue.Queue(maxsize=1)
+_show_queue: "queue.Queue[tuple[Frame, Optional[str], Optional[threading.Event]]]" = queue.Queue(maxsize=1)
 
-# Longest show() waits for the display thread: an in-progress full refresh plus its own (~6.4 s each)
+# Longest show() waits for the display thread, in seconds. Covers an in-progress
+# full refresh plus its own (~6.4 s each).
 _SHOW_TIMEOUT = 30
+
+_MOCK_PATH = "/tmp/pibook_screen.png"
 
 # 1-bit conversion threshold (see [018]): PIL TrueType anti-aliasing produces
 # gray halos (~40-120) around strokes; 128 makes those halos black (too thick).
@@ -87,12 +96,14 @@ class _UC8179:
     WIDTH  = 800
     HEIGHT = 480
 
-    def __init__(self, dc_pin: int, rst_pin: int, busy_pin: int):
+    def __init__(self, dc_pin: int, rst_pin: int, busy_pin: int) -> None:
         """Initialize SPI bus, GPIO pins, and the Adafruit_UC8179 controller instance.
 
         Also initializes _last_buf (previous-frame bytes used in partial mode),
         _powered (panel drive rails on), and _lut_mode (which LUT is loaded).
         """
+        # Only installed on the reader
+        # pylint: disable=import-outside-toplevel,import-error
         import board
         import busio
         import digitalio
@@ -109,10 +120,10 @@ class _UC8179:
             cs_pin=cs, dc_pin=dc, sramcs_pin=None,
             rst_pin=rst, busy_pin=busy,
         )
-        self._last_buf: bytes | None = None
+        self._last_buf: Optional[bytes] = None
         self._powered: bool = False
-        self._lut_mode: str | None = None   # "otp" | "fast" | None (powered off)
-        self._spi_baudrate: int = getattr(config, "DISPLAY_SPI_BAUDRATE", 8_000_000)
+        self._lut_mode: Optional[str] = None   # "otp" | "fast" | None (powered off)
+        self._spi_baudrate: int = config.DISPLAY_SPI_BAUDRATE
 
     @property
     def width(self) -> int:
@@ -138,7 +149,7 @@ class _UC8179:
         for cmd, lut in _LUT_FAST.items():
             self._epd.command(cmd, bytearray(lut))
 
-    def display(self, image: Image.Image, *, mode: str | None = None) -> None:
+    def display(self, image: Image.Image, *, mode: Optional[str] = None) -> None:
         """Send an 800×480 landscape PIL Image to the panel and refresh.
 
         Image must already be 800×480 (landscape, post-rotation).
@@ -147,7 +158,7 @@ class _UC8179:
         """
         self.display_packed(_pack_prepared(image), mode=mode)
 
-    def display_packed(self, buf: bytes, *, mode: str | None = None) -> None:
+    def display_packed(self, buf: bytes, *, mode: Optional[str] = None) -> None:
         """Send a packed 1-bit 800×480 DTM buffer (48,000 bytes) to the panel and refresh.
 
         buf must come from _pack_prepared() / pack_image() — MSB-first,
@@ -157,8 +168,6 @@ class _UC8179:
         The panel is left powered afterwards; the display worker powers it
         down via power_down_if_idle() once no frames arrive for a while.
         """
-        import time
-
         mode = mode if mode is not None else config.DISPLAY_REFRESH_MODE
         t_start = time.monotonic()
 
@@ -210,11 +219,11 @@ class _UC8179:
         while not self._epd.spi_device.try_lock():
             time.sleep(0.01)
         self._epd.spi_device.configure(baudrate=self._spi_baudrate, polarity=0, phase=0)
-        self._epd._dc.value = True
+        self._epd._dc.value = True  # pylint: disable=protected-access
         mv = memoryview(dtm1)
         for i in range(0, len(dtm1), 4096):
             self._epd.spi_device.write(mv[i:i + 4096])
-        self._epd._cs.value = True
+        self._epd._cs.value = True  # pylint: disable=protected-access
         self._epd.spi_device.unlock()
 
         # 5+6. DTM2 — previous frame (or ~DTM1 to mark all pixels changed for full/OTP mode)
@@ -222,11 +231,11 @@ class _UC8179:
         while not self._epd.spi_device.try_lock():
             time.sleep(0.01)
         self._epd.spi_device.configure(baudrate=self._spi_baudrate, polarity=0, phase=0)
-        self._epd._dc.value = True
+        self._epd._dc.value = True  # pylint: disable=protected-access
         mv2 = memoryview(dtm2)
         for i in range(0, len(dtm2), 4096):
             self._epd.spi_device.write(mv2[i:i + 4096])
-        self._epd._cs.value = True
+        self._epd._cs.value = True  # pylint: disable=protected-access
         self._epd.spi_device.unlock()
 
         t_write = time.monotonic()
@@ -253,7 +262,7 @@ class _UC8179:
         assert-wait loop is bounded so a missed BUSY assertion cannot hang or
         exit early.
         """
-        import time
+        # pylint: disable=protected-access
         self._epd.command(0x12)  # DRF
         deadline = time.monotonic() + 0.5
         while self._epd._busy.value and time.monotonic() < deadline:
@@ -274,6 +283,15 @@ class _UC8179:
             self._lut_mode = None
             log.debug("Panel powered down (idle).")
 
+    def forget_state(self) -> None:
+        """Assume nothing about the panel after a failed refresh.
+
+        The next frame then does a full power_up() and drives every pixel.
+        """
+        self._powered = False
+        self._lut_mode = None
+        self._last_buf = None
+
     def close(self) -> None:
         """Power down the panel if it is still on."""
         self.power_down_if_idle()
@@ -290,7 +308,7 @@ def _pack_prepared(image: Image.Image) -> bytes:
     PIL "1" tobytes() MSB-first, 1=white / 0=black matches UC8179 DTM1 directly.
     """
     img_thresh = image.convert("L").point(_THRESHOLD_LUT)
-    return img_thresh.convert("1", dither=Image.NONE).tobytes()
+    return img_thresh.convert("1", dither=Image.Dither.NONE).tobytes()
 
 
 def pack_image(image: Image.Image) -> bytes:
@@ -312,45 +330,62 @@ def _unpack_to_portrait(buf: bytes) -> Image.Image:
     return frame
 
 
+def _draw_frame(frame: Frame, mode: Optional[str], power_down: bool) -> None:
+    """Refresh the panel with one frame, or save it as a PNG in mock mode."""
+    packed = isinstance(frame, bytes)
+    if _display is None:
+        img = _unpack_to_portrait(frame) if isinstance(frame, bytes) else frame
+        img.save(_MOCK_PATH)
+        log.info("Mock display: saved to %s", _MOCK_PATH)
+        return
+    log.debug("Display worker starting hardware update (%s, mode=%s).",
+              "packed" if packed else "image", mode or "config")
+    t0 = time.monotonic()
+    if isinstance(frame, bytes):
+        _display.display_packed(frame, mode=mode)
+    else:
+        _display.display(frame, mode=mode)
+    if power_down:
+        _display.power_down_if_idle()
+    log.debug("Display worker finished in %.1fs.", time.monotonic() - t0)
+
+
 def _show_worker() -> None:
     """Background display thread target.
 
-    Dequeues (frame, mode, done) from _show_queue — frame is either a prepared
-    PIL Image or a packed DTM buffer (bytes) — and refreshes the panel.  done is
-    None, or an Event from show(): the panel is then powered down and the Event set.  When
-    no frame arrives for config.DISPLAY_IDLE_POWERDOWN seconds, the panel is
-    powered down; 0 powers down immediately after every refresh.  In mock
-    mode, frames are saved as PNG instead.
+    Dequeues (frame, mode, done) from _show_queue and refreshes the panel.  done is
+    None, or an Event from show(): the panel is then powered down and the Event set.
+    When no frame arrives for config.DISPLAY_IDLE_POWERDOWN seconds, the panel is
+    powered down; 0 powers down immediately after every refresh.  A failed refresh
+    is logged and the worker carries on, so one error can't freeze the display.
     """
-    import time
-    idle_timeout = getattr(config, "DISPLAY_IDLE_POWERDOWN", 60)
+    idle_timeout = config.DISPLAY_IDLE_POWERDOWN
     while True:
+        done: Optional[threading.Event] = None
         try:
-            if _MOCK or idle_timeout <= 0:
+            if _display is None or idle_timeout <= 0:
                 frame, mode, done = _show_queue.get()
             else:
                 frame, mode, done = _show_queue.get(timeout=idle_timeout)
+            _draw_frame(frame, mode, power_down=idle_timeout <= 0 or done is not None)
         except queue.Empty:
+            _power_down_idle()
+        except Exception:  # pylint: disable=broad-exception-caught
+            log.exception("Display refresh failed")
+            if _display is not None:
+                _display.forget_state()
+        finally:
+            if done is not None:
+                done.set()
+
+
+def _power_down_idle() -> None:
+    """Power down the panel after the idle timeout, logging rather than raising on failure."""
+    try:
+        if _display is not None:
             _display.power_down_if_idle()
-            continue
-        packed = isinstance(frame, (bytes, bytearray))
-        if _MOCK:
-            img = _unpack_to_portrait(frame) if packed else frame
-            img.save("/tmp/pibook_screen.png")
-            log.info("Mock display: saved to /tmp/pibook_screen.png")
-            continue
-        log.debug("Display worker starting hardware update (%s, mode=%s).",
-                  "packed" if packed else f"{frame.width}x{frame.height}", mode or "config")
-        t0 = time.monotonic()
-        if packed:
-            _display.display_packed(frame, mode=mode)
-        else:
-            _display.display(frame, mode=mode)
-        if idle_timeout <= 0 or done:
-            _display.power_down_if_idle()
-        if done:
-            done.set()
-        log.debug("Display worker finished in %.1fs.", time.monotonic() - t0)
+    except Exception:  # pylint: disable=broad-exception-caught
+        log.exception("Panel power-down failed")
 
 
 def _init_display() -> None:
@@ -359,7 +394,7 @@ def _init_display() -> None:
     Mutates module globals _display and _MOCK, then starts the display worker thread.
     Called once at module import time.
     """
-    global _display, _MOCK
+    global _display, _MOCK  # pylint: disable=global-statement
     try:
         _display = _UC8179(
             dc_pin=config.DISPLAY_DC_PIN,
@@ -367,7 +402,7 @@ def _init_display() -> None:
             busy_pin=config.DISPLAY_BUSY_PIN,
         )
         log.info("UC8179 display ready (800×480 monochrome)")
-    except Exception as e:
+    except Exception as e:  # pylint: disable=broad-exception-caught  # any failure → mock
         log.warning("Display hardware not available (%s). Using mock display.", e)
         _MOCK = True
     threading.Thread(target=_show_worker, daemon=True, name="display").start()
@@ -400,11 +435,11 @@ def _prepare_image(image: Image.Image) -> Image.Image:
         image = image.rotate(rotation, expand=True)
     target = (_UC8179.WIDTH, _UC8179.HEIGHT)
     if image.size != target:
-        image = image.resize(target, Image.LANCZOS)
+        image = image.resize(target, Image.Resampling.LANCZOS)
     return image
 
 
-def show(image: Image.Image, *, mode: str | None = None, mock_path: str = "/tmp/pibook_screen.png") -> None:
+def show(image: Image.Image, *, mode: Optional[str] = None, mock_path: str = _MOCK_PATH) -> None:
     """Push a PIL Image to the display (blocking). mode overrides config.DISPLAY_REFRESH_MODE.
 
     Powers the panel down afterwards — this synchronous path is only used for
@@ -425,7 +460,7 @@ def show(image: Image.Image, *, mode: str | None = None, mock_path: str = "/tmp/
         log.error("Display did not finish refreshing within %ds.", _SHOW_TIMEOUT)
 
 
-def _enqueue(frame: "Image.Image | bytes", mode: str | None, done: threading.Event | None = None) -> None:
+def _enqueue(frame: Frame, mode: Optional[str], done: Optional[threading.Event] = None) -> None:
     """Hand a prepared frame to the display thread, dropping any unshown pending frame."""
     try:
         _show_queue.get_nowait()
@@ -434,14 +469,13 @@ def _enqueue(frame: "Image.Image | bytes", mode: str | None, done: threading.Eve
     _show_queue.put((frame, mode, done))
 
 
-def async_show(frame: "Image.Image | bytes", *, mode: str | None = None) -> None:
+def async_show(frame: Frame, *, mode: Optional[str] = None) -> None:
     """Queue a frame for display, dropping any unshown pending frame.
 
     frame is either a portrait PIL Image (prepared here) or a packed DTM
     buffer from pack_image() (handed to the display thread as-is).
     mode overrides config.DISPLAY_REFRESH_MODE for this update.
     """
-    import time
     if not _MOCK and isinstance(frame, Image.Image):
         t0 = time.monotonic()
         frame = _prepare_image(frame)
@@ -450,7 +484,7 @@ def async_show(frame: "Image.Image | bytes", *, mode: str | None = None) -> None
     _enqueue(frame, mode)
 
 
-def clear(color=(255, 255, 255)) -> None:
+def clear(color: tuple[int, int, int] = (255, 255, 255)) -> None:
     """Fill the display with a solid color (default white)."""
     img = Image.new("RGB", (width(), height()), color)
     show(img)

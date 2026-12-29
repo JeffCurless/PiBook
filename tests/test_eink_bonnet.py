@@ -15,29 +15,37 @@ Pin assignments (bonnet 6418 fixed):
     BUSY = GPIO17
 """
 
-import sys
 import os
+import sys
 import time
+import traceback
+from typing import Any, Optional, cast
+
+# Imports happen inside the tests, so a missing library is reported instead of crashing the
+# script, and any exception is reported as a failed test.
+# pylint: disable=import-outside-toplevel,broad-exception-caught,protected-access
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 
-def _pass(msg):
+def _pass(msg: str) -> None:
+    """Report a passed check."""
     print(f"  PASS  {msg}", flush=True)
 
 
-def _fail(msg, exc=None):
+def _fail(msg: str, exc: Optional[Exception] = None) -> None:
+    """Report a failed check, with a traceback if there was an exception."""
     detail = f": {exc}" if exc else ""
     print(f"  FAIL  {msg}{detail}", flush=True)
     if exc:
-        import traceback
         traceback.print_exc()
 
 
 # ---------------------------------------------------------------------------
 # Test 1 — Library imports
 # ---------------------------------------------------------------------------
-def test_imports():
+def test_imports() -> bool:
+    """Check that the hardware libraries are installed."""
     print("\n[1] Library imports")
     ok = True
     for mod in ("spidev", "lgpio", "PIL"):
@@ -53,7 +61,8 @@ def test_imports():
 # ---------------------------------------------------------------------------
 # Test 2 — Display initialization
 # ---------------------------------------------------------------------------
-def test_init():
+def test_init() -> Any:
+    """Return the initialized panel driver, or None."""
     print("\n[2] Display initialization (RST + UC8179 power-on sequence)")
     try:
         from display import uc8179_driver
@@ -61,9 +70,10 @@ def test_init():
             raise RuntimeError(
                 "uc8179_driver is in mock mode — hardware init failed at import time"
             )
-        display = uc8179_driver._display
-        _pass(f"UC8179 initialized: {display.width}x{display.height}")
-        return display
+        panel = uc8179_driver._display
+        assert panel is not None
+        _pass(f"UC8179 initialized: {panel.width}x{panel.height}")
+        return panel
     except Exception as e:
         _fail("UC8179 initialization", e)
         print("\n  Check:")
@@ -76,13 +86,14 @@ def test_init():
 # ---------------------------------------------------------------------------
 # Test 3 — Clear to white
 # ---------------------------------------------------------------------------
-def test_clear_white(display):
+def test_clear_white(panel: Any) -> bool:
+    """Show an all-white screen."""
     print("\n[3] Clear to white")
     print("  (expect: all-white screen after ~3s refresh)")
     try:
         from PIL import Image
         img = Image.new("RGB", (800, 480), (255, 255, 255))
-        display.display(img)
+        panel.display(img)
         _pass("white screen displayed")
         return True
     except Exception as e:
@@ -93,13 +104,14 @@ def test_clear_white(display):
 # ---------------------------------------------------------------------------
 # Test 4 — Clear to black
 # ---------------------------------------------------------------------------
-def test_clear_black(display):
+def test_clear_black(panel: Any) -> bool:
+    """Show an all-black screen."""
     print("\n[4] Clear to black")
     print("  (expect: all-BLACK screen — verifies bit polarity is correct)")
     try:
         from PIL import Image
         img = Image.new("RGB", (800, 480), (0, 0, 0))
-        display.display(img)
+        panel.display(img)
         _pass("black screen displayed")
         return True
     except Exception as e:
@@ -110,7 +122,8 @@ def test_clear_black(display):
 # ---------------------------------------------------------------------------
 # Test 5 — Test pattern
 # ---------------------------------------------------------------------------
-def test_pattern(display):
+def test_pattern(panel: Any) -> bool:
+    """Show a pattern with fine detail, text, and grays."""
     print("\n[5] Test pattern (checkerboard + text + gray gradient)")
     try:
         from PIL import Image, ImageDraw, ImageFont
@@ -141,7 +154,7 @@ def test_pattern(display):
             font    = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 28)
             font_sm = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 18)
         except OSError:
-            font = font_sm = ImageFont.load_default()
+            font = font_sm = cast(ImageFont.FreeTypeFont, ImageFont.load_default(20))
 
         draw.text((400, 100), "Adafruit E-Ink Bonnet 6418", fill=(0, 0, 0),
                   font=font, anchor="mm")
@@ -150,7 +163,7 @@ def test_pattern(display):
         draw.text((400, 360), "PiBook display test — OK", fill=(0, 0, 0),
                   font=font_sm, anchor="mm")
 
-        display.display(img)
+        panel.display(img)
         _pass("test pattern displayed")
         return True
     except Exception as e:
@@ -161,9 +174,11 @@ def test_pattern(display):
 # ---------------------------------------------------------------------------
 # Test 6 — Renderer integration
 # ---------------------------------------------------------------------------
-def test_renderer(display):
+def test_renderer(panel: Any) -> bool:
+    """Show a page drawn by PiBook's own renderer."""
     print("\n[6] Renderer integration (PiBook text rendering pipeline)")
     try:
+        from PIL import Image
         import config
         from display import renderer
 
@@ -185,9 +200,9 @@ def test_renderer(display):
         if rotation:
             img = img.rotate(rotation, expand=True)
         if img.size != (800, 480):
-            img = img.resize((800, 480), img.LANCZOS)
+            img = img.resize((800, 480), Image.Resampling.LANCZOS)
 
-        display.display(img)
+        panel.display(img)
         _pass("renderer page displayed")
         return True
     except Exception as e:
@@ -198,7 +213,8 @@ def test_renderer(display):
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
-if __name__ == "__main__":
+def main() -> int:
+    """Run every test and return the process exit code."""
     print("=" * 60)
     print("PiBook E-Ink Bonnet 6418 Hardware Tests")
     print("=" * 60)
@@ -206,7 +222,7 @@ if __name__ == "__main__":
     if not test_imports():
         print("\nAbort: missing libraries.")
         print("  pip install -r requirements.txt")
-        sys.exit(1)
+        return 1
 
     # Show hardware/mock status immediately so we know where we stand
     from display import uc8179_driver as _drv
@@ -215,23 +231,18 @@ if __name__ == "__main__":
     if _drv._MOCK:
         print("\n  ** Hardware init failed at import time.")
         print("     Re-run with: python -W all tests/test_eink_bonnet.py 2>&1")
-        sys.exit(1)
+        return 1
 
-    display = test_init()
-    if display is None:
-        sys.exit(1)
+    panel = test_init()
+    if panel is None:
+        return 1
 
     print("\nEach test triggers a full refresh (~4 s with fixed wait). Watch the panel.\n")
 
     results = []
-    for label, fn in [
-        ("clear_white",  lambda: test_clear_white(display)),
-        ("clear_black",  lambda: test_clear_black(display)),
-        ("test_pattern", lambda: test_pattern(display)),
-        ("renderer",     lambda: test_renderer(display)),
-    ]:
+    for test in (test_clear_white, test_clear_black, test_pattern, test_renderer):
         time.sleep(0.5)
-        results.append(fn())
+        results.append(test(panel))
 
     passed = sum(results) + 2   # +2 for imports + init
     failed = len(results) - sum(results)
@@ -240,4 +251,8 @@ if __name__ == "__main__":
     print(f"Results: {passed} passed, {failed} failed")
     print("Last test image remains on the display.")
     print("=" * 60)
-    sys.exit(0 if failed == 0 else 1)
+    return 0 if failed == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

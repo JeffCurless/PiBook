@@ -8,10 +8,17 @@ physical UC8179 panel before writing to hardware.
 import functools
 import json
 import logging
+import math
+from typing import Any, Optional, cast
+
 from PIL import Image, ImageDraw, ImageFont
 
 import config
 import text_style
+from formats.paginator import (
+    ALERT_BLOCK, ALERT_BORDER_W, ALERT_PAD_X, ALERT_PAD_Y, HEADING_DELTAS,
+    TABLE_BLOCK, TABLE_CELL_PAD_Y, TABLE_FONT_SCALE,
+)
 
 log = logging.getLogger(__name__)
 
@@ -24,23 +31,6 @@ LIGHT_GRAY = (200, 200, 200)
 # UI metrics
 PROGRESS_BAR_H = 6
 STATUS_H = 22   # height of the status line at bottom
-
-
-# Heading sentinel prefixes emitted by epub_reader._paginate_paragraphs().
-# Font-size delta (points above body size) for each heading level.
-_HEADING_DELTAS = {"\x00H1\x00": 8, "\x00H2\x00": 5, "\x00H3\x00": 3, "\x00H4\x00": 1}
-
-# Table sentinel and layout constants — must match epub_reader._TABLE_* values
-# so the paginator's row-height estimate agrees with what _draw_table draws.
-_TABLE_BLOCK = "\x00TABLE\x00"
-_TABLE_FONT_SCALE = 0.80   # monospace pt = body_size * this
-_TABLE_CELL_PAD_Y = 5      # vertical padding inside each cell (pixels)
-
-# Alert callout sentinel — must match epub_reader._ALERT_* values.
-_ALERT_BLOCK = "\x00ALERT\x00"
-_ALERT_PAD_Y = 8    # vertical padding inside box (top and bottom)
-_ALERT_PAD_X = 10   # horizontal padding after the left border
-_ALERT_BORDER_W = 4  # left colored border width
 
 # Alert type → (border/title RGB color, display label).
 # Colors are thresholded to black/white by uc8179_driver for the 1-bit UC8179 panel.
@@ -55,13 +45,12 @@ _ALERT_STYLES: dict[str, tuple[tuple[int, int, int], str]] = {
 
 @functools.lru_cache(maxsize=32)
 def _load_font(size: int, family: str = "serif", bold: bool = False) -> ImageFont.FreeTypeFont:
-    """Load a TrueType font at size pt for the given family/weight; falls back to PIL default on failure."""
+    """Load a TrueType font at size pt; falls back to PIL's built-in font on failure."""
     try:
-        path = config.resolve_font(family, bold=bold)
-        return ImageFont.truetype(path, size)
-    except Exception as e:
+        return ImageFont.truetype(config.resolve_font(family, bold=bold), size)
+    except (OSError, RuntimeError) as e:
         log.warning("TrueType font unavailable (%s), using default.", e)
-        return ImageFont.load_default()
+        return cast(ImageFont.FreeTypeFont, ImageFont.load_default(size))
 
 
 def _wrap_text(text: str, font: ImageFont.FreeTypeFont, max_width: int,
@@ -145,10 +134,22 @@ def _draw_paragraph(draw: ImageDraw.ImageDraw, para: str, font: ImageFont.FreeTy
     return y, len(lines), False
 
 
+def _table_column_widths(rows: list[list[str]], font: ImageFont.FreeTypeFont, pad_x: int,
+                         text_w: int) -> list[int]:
+    """Return each column's width: its widest cell, scaled down if the table exceeds text_w."""
+    widths = []
+    for c in range(max(len(row) for row in rows)):
+        widest = max(font.getlength(row[c]) if c < len(row) else 0 for row in rows)
+        widths.append(math.ceil(widest) + 2 * pad_x)  # rounding down would clip the widest cell
+    total_w = sum(widths)
+    if total_w > text_w:
+        widths = [max(12, int(w * text_w / total_w)) for w in widths]
+    return widths
+
 
 def _draw_table(
     draw: ImageDraw.ImageDraw,
-    data: dict,
+    data: dict[str, Any],
     mono_font: ImageFont.FreeTypeFont,
     mx: int,
     y: int,
@@ -156,8 +157,7 @@ def _draw_table(
     max_y: int,
 ) -> int:
     """Draw a table grid. Returns y after the table (including a small gap)."""
-    CELL_PAD_X = 7
-    CELL_PAD_Y = _TABLE_CELL_PAD_Y
+    pad_x = 7
 
     headers = data.get("headers", [])
     rows = data.get("rows", [])
@@ -167,29 +167,12 @@ def _draw_table(
     if not all_rows:
         return y
 
-    n_cols = max(len(r) for _, r in all_rows)
-
     # Measure row height from font metrics
     bbox = mono_font.getbbox("Ay")
     char_h = bbox[3] - bbox[1]
-    row_h = char_h + 2 * CELL_PAD_Y
+    row_h = int(char_h) + 2 * TABLE_CELL_PAD_Y
 
-    # Determine column widths: widest content in each column
-    col_widths = []
-    for c in range(n_cols):
-        max_w = 0
-        for _, row in all_rows:
-            cell = row[c] if c < len(row) else ""
-            w = mono_font.getlength(cell)
-            if w > max_w:
-                max_w = w
-        col_widths.append(int(max_w) + 2 * CELL_PAD_X)
-
-    # Scale down proportionally if wider than available text area
-    total_w = sum(col_widths)
-    if total_w > text_w:
-        scale = text_w / total_w
-        col_widths = [max(12, int(w * scale)) for w in col_widths]
+    col_widths = _table_column_widths([row for _, row in all_rows], mono_font, pad_x, text_w)
 
     for is_header, row in all_rows:
         if y + row_h > max_y:
@@ -204,9 +187,9 @@ def _draw_table(
             # Cell background + border
             draw.rectangle([x, y, x + col_w, y + row_h], fill=bg, outline=BLACK)
             # Clip cell text to fit within the column
-            while cell and mono_font.getlength(cell) > col_w - 2 * CELL_PAD_X:
+            while cell and mono_font.getlength(cell) > col_w - 2 * pad_x:
                 cell = cell[:-1]
-            draw.text((x + CELL_PAD_X, y + CELL_PAD_Y), cell, font=mono_font, fill=fg)
+            draw.text((x + pad_x, y + TABLE_CELL_PAD_Y), cell, font=mono_font, fill=fg)
             x += col_w
 
         y += row_h
@@ -216,7 +199,7 @@ def _draw_table(
 
 def _draw_alert(
     draw: ImageDraw.ImageDraw,
-    data: dict,
+    data: dict[str, Any],
     body_font: ImageFont.FreeTypeFont,
     bold_font: ImageFont.FreeTypeFont,
     mx: int,
@@ -231,10 +214,10 @@ def _draw_alert(
     body = data.get("body", "")
     color, label = _ALERT_STYLES.get(alert_type, (BLACK, alert_type.capitalize()))
 
-    inner_w = text_w - _ALERT_BORDER_W - _ALERT_PAD_X
+    inner_w = text_w - ALERT_BORDER_W - ALERT_PAD_X
     body_lines = _wrap_text(body, body_font, inner_w) if body else []
 
-    total_h = _ALERT_PAD_Y + line_h + (len(body_lines) * line_h if body_lines else 0) + _ALERT_PAD_Y
+    total_h = ALERT_PAD_Y + line_h + (len(body_lines) * line_h if body_lines else 0) + ALERT_PAD_Y
 
     if y + total_h > max_y:
         return y  # not enough room on this page — skip
@@ -242,14 +225,14 @@ def _draw_alert(
     # Background box with light border
     draw.rectangle([mx, y, mx + text_w, y + total_h], fill=WHITE, outline=LIGHT_GRAY)
     # Left colored accent bar
-    draw.rectangle([mx, y, mx + _ALERT_BORDER_W, y + total_h], fill=color)
+    draw.rectangle([mx, y, mx + ALERT_BORDER_W, y + total_h], fill=color)
 
-    title_x = mx + _ALERT_BORDER_W + _ALERT_PAD_X
+    title_x = mx + ALERT_BORDER_W + ALERT_PAD_X
     # Title in bold, colored to match the accent bar
-    draw.text((title_x, y + _ALERT_PAD_Y), label, font=bold_font, fill=color)
+    draw.text((title_x, y + ALERT_PAD_Y), label, font=bold_font, fill=color)
 
     # Body text below the title
-    by = y + _ALERT_PAD_Y + line_h
+    by = y + ALERT_PAD_Y + line_h
     for line in body_lines:
         if by + line_h > y + total_h:
             break
@@ -259,13 +242,13 @@ def _draw_alert(
     return y + total_h + gap_h
 
 
-def render_text_page(
+def render_text_page(  # pylint: disable=too-many-locals,too-many-branches,too-many-statements
     paragraphs: list[str],
     page_num: int,
     total_pages: int,
     title: str = "",
-    font_size: int = None,
-    font_family: str = None,
+    font_size: Optional[int] = None,
+    font_family: Optional[str] = None,
 ) -> Image.Image:
     """Render a list of paragraph strings onto a 480×800 image.
 
@@ -305,9 +288,9 @@ def render_text_page(
     paras_drawn = 0
     lines_drawn = 0
     paras_clipped = 0
-    _hfont_cache: dict = {}  # heading font objects, keyed by pt size (loaded lazily)
-    _mono_font: ImageFont.FreeTypeFont | None = None   # loaded on first table block
-    _alert_bold_font: ImageFont.FreeTypeFont | None = None  # loaded on first alert
+    _hfont_cache: dict[int, ImageFont.FreeTypeFont] = {}  # heading font objects, keyed by pt size (loaded lazily)
+    _mono_font: Optional[ImageFont.FreeTypeFont] = None   # loaded on first table block
+    _alert_bold_font: Optional[ImageFont.FreeTypeFont] = None  # loaded on first alert
 
     for para in paragraphs:
         # Detect and strip heading/table/alert sentinels (all begin with NUL)
@@ -315,15 +298,15 @@ def render_text_page(
         is_table_block = False
         is_alert_block = False
         if para and para[0] == "\x00":
-            for sentinel, delta in _HEADING_DELTAS.items():
+            for sentinel, delta in HEADING_DELTAS.items():
                 if para.startswith(sentinel):
                     para = para[len(sentinel):]
                     heading_delta = delta
                     break
             else:
-                if para.startswith(_TABLE_BLOCK):
+                if para.startswith(TABLE_BLOCK):
                     is_table_block = True
-                elif para.startswith(_ALERT_BLOCK):
+                elif para.startswith(ALERT_BLOCK):
                     is_alert_block = True
 
         # ── Alert callout block ───────────────────────────────────────────
@@ -331,8 +314,8 @@ def render_text_page(
             if _alert_bold_font is None:
                 _alert_bold_font = _load_font(font_size, font_family, bold=True)
             try:
-                adata = json.loads(para[len(_ALERT_BLOCK):])
-            except Exception:
+                adata = json.loads(para[len(ALERT_BLOCK):])
+            except ValueError:
                 adata = {}
             gap_h = int(line_h * 0.2)
             y = _draw_alert(draw, adata, body_font, _alert_bold_font,
@@ -343,11 +326,11 @@ def render_text_page(
         # ── Table block ───────────────────────────────────────────────────
         if is_table_block:
             if _mono_font is None:
-                mono_pt = max(8, int(font_size * _TABLE_FONT_SCALE))
+                mono_pt = max(8, int(font_size * TABLE_FONT_SCALE))
                 _mono_font = _load_font(mono_pt, "mono")
             try:
-                tdata = json.loads(para[len(_TABLE_BLOCK):])
-            except Exception:
+                tdata = json.loads(para[len(TABLE_BLOCK):])
+            except ValueError:
                 tdata = {}
             y = _draw_table(draw, tdata, _mono_font, mx, y, text_w, H - mb)
             paras_drawn += 1
@@ -416,7 +399,7 @@ def render_image_page(
     scale = min(W / src_w, available_h / src_h)
     new_w = int(src_w * scale)
     new_h = int(src_h * scale)
-    scaled = page_image.convert("L").convert("RGB").resize((new_w, new_h), Image.LANCZOS)
+    scaled = page_image.convert("L").convert("RGB").resize((new_w, new_h), Image.Resampling.LANCZOS)
 
     # Center horizontally, top-align vertically
     x = (W - new_w) // 2
@@ -428,7 +411,7 @@ def render_image_page(
 
 
 def render_list_screen(
-    items: list[dict],
+    items: list[dict[str, Any]],
     selected: int,
     title: str,
     font_size: int = 18,
@@ -488,13 +471,13 @@ def render_sleep_screen() -> Image.Image:
             scale = max(W / img.width, H / img.height)
             new_w = int(img.width * scale)
             new_h = int(img.height * scale)
-            img = img.resize((new_w, new_h), Image.LANCZOS)
+            img = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
             # Center-crop to exact display size
             x_off = (new_w - W) // 2
             y_off = (new_h - H) // 2
             img = img.crop((x_off, y_off, x_off + W, y_off + H))
             canvas.paste(img, (0, 0))
-        except Exception as e:
+        except (OSError, ValueError) as e:
             log.warning("Could not load sleep image: %s", e)
 
     return canvas
@@ -512,8 +495,8 @@ def render_home_screen(
     """
     W = config.DISPLAY_WIDTH
     H = config.DISPLAY_HEIGHT
-    TEXT_STRIP = 220          # pixels reserved at the bottom for text
-    IMAGE_H = H - TEXT_STRIP  # image occupies the top portion
+    text_strip = 220          # pixels reserved at the bottom for text
+    image_h = H - text_strip  # image occupies the top portion
 
     canvas = Image.new("RGB", (W, H), WHITE)
     draw = ImageDraw.Draw(canvas)
@@ -529,15 +512,15 @@ def render_home_screen(
             # Scale to full display width, preserve aspect ratio
             scale = W / splash.width
             scaled_h = int(splash.height * scale)
-            splash = splash.resize((W, scaled_h), Image.LANCZOS)
-            # Crop to IMAGE_H (show top of image)
-            splash = splash.crop((0, 0, W, min(IMAGE_H, scaled_h)))
+            splash = splash.resize((W, scaled_h), Image.Resampling.LANCZOS)
+            # Crop to image_h (show top of image)
+            splash = splash.crop((0, 0, W, min(image_h, scaled_h)))
             canvas.paste(splash, (0, 0))
-        except Exception as e:
+        except (OSError, ValueError) as e:
             log.warning("Could not load splash image: %s", e)
 
     # ── Separator ─────────────────────────────────────────────────────────────
-    sep_y = IMAGE_H
+    sep_y = image_h
     draw.line([0, sep_y, W, sep_y], fill=DARK_GRAY, width=1)
 
     # ── Bottom text strip ─────────────────────────────────────────────────────
@@ -574,8 +557,11 @@ def render_home_screen(
 
 _PREVIEW_HEADING = "PiBook"
 _PREVIEW_BODY = [
-    "A full-featured, open source eReader built on a Raspberry Pi Zero 2 W and an Adafruit 6396 7.5\u201d monochrome eInk display (UC8179). Designed as a community alternative to proprietary devices like the Kindle \u2014 hackable, extensible, and free.",
-    "A comfortable font makes long reading sessions effortless. Choose the size and family that works best for your eyes.",
+    "A full-featured, open source eReader built on a Raspberry Pi Zero 2 W and an Adafruit "
+    "6396 7.5\u201d monochrome eInk display (UC8179). Designed as a community alternative to "
+    "proprietary devices like the Kindle \u2014 hackable, extensible, and free.",
+    "A comfortable font makes long reading sessions effortless. Choose the size and family "
+    "that works best for your eyes.",
 ]
 FONT_SIZES = [16, 18, 20, 22, 24, 28]
 
@@ -638,13 +624,15 @@ def render_font_preview(font_size: int, font_family: str) -> Image.Image:
     return img
 
 
-def _render_qr(url: str, size: int) -> "Optional[Image.Image]":
+def _render_qr(url: str, size: int) -> Optional[Image.Image]:
     """Render a QR code for url at the given pixel size, or None on failure."""
     try:
-        import qrcode  # type: ignore
-        qr = qrcode.make(url)
-        return qr.resize((size, size), Image.NEAREST).convert("RGB")
-    except Exception:
+        # Only needed on the WiFi screen
+        import qrcode  # pylint: disable=import-outside-toplevel
+        code: Image.Image = qrcode.make(url).get_image()
+        return code.resize((size, size), Image.Resampling.NEAREST).convert("RGB")
+    except (ImportError, OSError, ValueError) as e:
+        log.warning("Could not render QR code: %s", e)
         return None
 
 
