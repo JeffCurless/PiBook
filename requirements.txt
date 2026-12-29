@@ -3,10 +3,11 @@ adafruit-circuitpython-epd
 pillow>=10.0.0
 ebooklib>=0.18
 beautifulsoup4>=4.12
-PyMuPDF>=1.24.0
+PyMuPDF>=1.24.0,<2      # 2.x pulls in onnxruntime and other ML packages PiBook never uses
 striprtf>=0.0.26
 gpiozero>=2.0
 lgpio>=0.2
+gpiod>=2.0              # needed by adafruit-blinka on Raspberry Pi, but not declared by it
 flask>=3.0
 pyyaml>=6.0
 lxml>=5.0

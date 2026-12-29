@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# PiBook setup script — run once on a fresh Raspberry Pi Zero 2 W
+# PiBook setup from source, for developing on the reader itself.
+# For a normal install use the .deb package instead (docs/setup_guide.md).
 # Usage: bash setup.sh
 
 set -euo pipefail
@@ -9,6 +10,12 @@ VENV="$SCRIPT_DIR/.venv"
 SERVICE_SRC="$SCRIPT_DIR/systemd/pibook.service"
 SERVICE_DEST="/etc/systemd/system/pibook.service"
 BOOKS_DIR="$HOME/Books"
+
+if dpkg-query -W -f='${db:Status-Status}' pibook 2>/dev/null | grep -qx installed; then
+    echo "The pibook package is installed; this setup would override it." >&2
+    echo "Remove it first: sudo apt remove pibook" >&2
+    exit 1
+fi
 
 echo "=== PiBook Setup ==="
 
