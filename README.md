@@ -151,33 +151,7 @@ four buttons wakes it.
 
 PiBook is a single Python application composed of six subsystems that communicate through direct function calls and a shared application state object. There is no message bus, no IPC, and no network protocol between internal components — keeping complexity low and the code readable.
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│                        main.py                              │
-│  (entry point — wires all subsystems, starts threads)       │
-└──────┬───────────┬──────────────┬──────────────┬────────────┘
-       │           │              │              │
-       ▼           ▼              ▼              ▼
-  ┌─────────┐ ┌─────────┐ ┌──────────────┐ ┌──────────────┐
-  │  ui/    │ │ input/  │ │  transfer/   │ │   storage/   │
-  │  app.py │ │buttons  │ │  web_server  │ │  library_db  │
-  │(state   │ │(gpiozero│ │  wifi_manager│ │  page_cache  │
-  │machine) │ │/keyboard│ │              │ │              │
-  └──┬──────┘ └─────────┘ └──────────────┘ └──────────────┘
-     │
-     ├── ┌──────────────────────────────────────────────┐
-     │   │            display/                          │
-     │   │  uc8179_driver.py  ←──→  renderer.py         │
-     │   │  (hardware I/O)        (PIL composition)     │
-     │   └──────────────────────────────────────────────┘
-     │
-     └── ┌──────────────────────────────────────────┐
-         │             formats/                     │
-         │  EPUBReader  PyMuPDFReader  TXTReader    │
-         │  RTFReader   MDReader                    │
-         │  (+ factory __init__.py)                 │
-         └──────────────────────────────────────────┘
-```
+![main.py starts input, ui, and transfer; ui uses display, formats, and storage](docs/images/system-overview.svg)
 
 ### 3.2 Module Map
 
@@ -256,51 +230,7 @@ ePaper displays are fundamentally different from LCD or OLED screens. Understand
 
 Every screen update follows this pipeline:
 
-```
-Button pressed
-      │
-      ▼
-App._handle_*()                    (state machine decides what to show)
-      │
-      ▼
-App._render_current_state()        (selects the right renderer function)
-      │
-      ├── page_cache.get_packed()   (in-memory LRU of packed 1-bit buffers — hit is free)
-      │        │ hit
-      │        └───────────────────────────────────────────────┐
-      │                                                        │
-      │         miss                                           │
-      ▼                                                        │
-page_cache.get()                 (disk PNG cache — ~3ms decode)|
-      │        │ hit → uc8179_driver.pack_image()                │
-      │        │        (rotate + threshold + pack, cached)    │
-      │        └───────────────────────────────────────────────┤
-      │         miss                                           │
-      ▼                                                        │
-BookReader.get_page(n)             (extract content)           │
-      │                                                        │
-      ▼                                                        │
-renderer.render_text_page()        (compose 480×800 PIL Image) │
-   or renderer.render_image_page()                             │
-      │                                                        │
-      ▼                                                        │
-page_cache.put()                   (save PNG to disk)          │
-   + pack_image() → page_cache.put_packed()                    |
-      |                   (populate memory layer)              |
-      │                                                        │
-      └──────────────── packed buffer ◄────────────────────────┘
-                             │
-                             ▼ enqueue (non-blocking)
-                    ┌── display worker thread ──┐
-                    │  write DTM1/DTM2 buffers  │
-                    │  refresh (full/fast/      │
-                    │  partial per mode)        │
-                    └───────────────────────────┘
-
-                    Meanwhile, App._start_prerender()
-                    renders page N+1 into cache on a
-                    daemon thread, ready for the next NEXT press.
-```
+![From a button press, through the page caches and renderer, to the display thread](docs/images/display-pipeline.svg)
 
 ### 4.3 Renderer Design
 
@@ -470,28 +400,7 @@ In image mode, `get_page()` renders the document page to a PIL Image using PyMuP
 
 The application is modeled as an explicit finite state machine in `src/ui/app.py`. The `State` enum has eight values:
 
-```
-HOME     ──SELECT──► LIBRARY            LIBRARY  ──BACK──► HOME
-HOME     ──BACK────► SETTINGS           READER   ──BACK──► LIBRARY
-LIBRARY  ──SELECT──► READER             SETTINGS ──BACK──► HOME
-
-SETTINGS ──SELECT on Font item──► FONT_PREVIEW
-FONT_PREVIEW ──BACK──► SETTINGS (applies change)
-
-SETTINGS ──SELECT on WiFi item──► WIFI_SETUP
-WIFI_SETUP ──BACK──► SETTINGS
-
-SETTINGS ──SELECT on Ping Test item──► NETWORK_TEST
-NETWORK_TEST ──BACK──► SETTINGS
-
-SETTINGS ──SELECT twice on Reboot item──► REBOOT
-
-From any non-SLEEP state:
-     POWER (≥3s hold) ──► SHUTDOWN
-
-Inactivity watchdog, any non-SLEEP state:
-     sleep_timeout elapsed ──► SLEEP ──► (previous state) via any of PREV/NEXT/SELECT/BACK
-```
+![Every state and the button that moves between them](docs/images/state-machine.svg)
 
 **State data:**
 
@@ -511,30 +420,15 @@ Each state owns a slice of the App's instance state:
 
 ### 6.2 Screen Designs
 
+These images come from the application itself, in the same 1-bit black and white the panel shows. After changing a screen, regenerate them with `python scripts/render_screens.py`.
+
 **Home Screen**
 
-```
-┌──────────────────────────────────────────────────────────────┐
-│                                                              │
-│                                                              │
-│               images/pibook.jpg                              │
-│            (scaled to display width,                         │
-│             top 580px / ~72% of screen)                      │
-│                                                              │
-│                                                              │
-│                                                              │
-├──────────────────────────────────────────────────────────────┤  ← separator at y=580
-│ Continue reading:              http://10.0.0.5:8080          │
-│ The Great Gatsby                                             │
-│ NEXT  →  resume                                              │
-│ SELECT →  Library                                            │
-│ BACK   →  Settings                                           │
-└──────────────────────────────────────────────────────────────┘
-```
+<img src="docs/images/screen-home.png" width="300" alt="Home screen: splash image above the last book, button hints, and web address">
 
 **Splash image:** The home screen image is configured via `images.splash` in `settings.yaml` (default: `images/pibook.jpg`). It is scaled to the full display width (480 px) while preserving its aspect ratio, and the top portion is shown — the image is cropped at 580 px (display height 800 − text strip 220). The bottom 220 px are reserved for the text strip. The ideal splash image size is **480 × 580 px**. If the file is missing the text strip still renders on a white background.
 
-**Sleep image:** The sleep screen image is configured via `images.sleep` in `settings.yaml` (default: `images/sleep.jpg`). It is scaled to fill the entire display (center-cropped to fit). If the file is missing the screen shows solid black.
+**Sleep image:** The sleep screen image is configured via `images.sleep` in `settings.yaml` (default: `images/sleeping.jpg`). It is scaled to fill the entire display (center-cropped to fit). If the file is missing the screen shows solid black.
 
 All images (except book thumbnails) are stored in the `images/` directory at the project root. Paths in `settings.yaml` may be relative to the project root or absolute.
 
@@ -551,97 +445,25 @@ All images (except book thumbnails) are stored in the `images/` directory at the
 
 **Library Screen**
 
-```
-┌──────────────────────────────────────────────────────────────┐
-│ Library                                                      │  ← black header bar
-├──────────────────────────────────────────────────────────────┤
-│ ┌──────────────────────────────────────────────────────────┐ │  ← selected (highlighted)
-│ │ The Great Gatsby                                         │ │
-│ │ F. Scott Fitzgerald                                      │ │
-│ └──────────────────────────────────────────────────────────┘ │
-│   Dune                                                       │
-│   Frank Herbert                                              │
-│                                                              │
-│   Moby Dick                                                  │
-│   Herman Melville                                            │
-│                                                              │
-│   Batman Vol. 1 (CBZ)                                        │
-│   DC Comics                                                  │
-└──────────────────────────────────────────────────────────────┘
-```
+<img src="docs/images/screen-library.png" width="300" alt="Library screen: a list of titles and authors with the selected book outlined">
 
-Up to 8 items are shown at a time. A sliding window keeps the selected item visible as the cursor moves.
+The selected item is outlined. Up to 8 items are shown at a time. A sliding window keeps the selected item visible as the cursor moves.
 
 **Reader Screen**
 
-```
-┌──────────────────────────────────────────────────────────────┐
-│  In my younger and more vulnerable years my father           │
-│  gave me some advice that I've been turning over in          │
-│  my mind ever since.                                         │
-│                                                              │
-│  "Whenever you feel like criticizing anyone," he told        │
-│  me, "just remember that all the people in this world        │
-│  haven't had the advantages that you've had."                │
-│                                                              │
-│  He didn't say any more, but we've always been               │
-│  unusually communicative in a reserved way, and I            │
-│  understood that he meant a great deal more than that.       │
-│                                                              │
-│  In consequence, I'm inclined to reserve all judgments,      │
-│  a habit that has opened up many curious natures to me       │
-│  and also made me the victim of not a few veteran bores.     │
-├──────────────────────────────────────────────────────────────┤
-│ The Great Gatsby                                    3/187    │  ← status bar
-│▓▓░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░│  ← progress bar
-└──────────────────────────────────────────────────────────────┘
-```
+<img src="docs/images/screen-reader.png" width="300" alt="Reader screen: a page of The Great Gatsby with a status bar and progress bar">
+
+The status bar shows the title and page number, with a progress bar along the bottom edge.
 
 **Settings Screen**
 
-```
-┌──────────────────────────────────────────────────────────────┐
-│ Settings                                                     │
-├──────────────────────────────────────────────────────────────┤
-│ ┌──────────────────────────────────────────────────────────┐ │
-│ │ Font: 18pt • Serif                                       │ │
-│ │ SELECT to preview/change                                 │ │
-│ └──────────────────────────────────────────────────────────┘ │
-│   WiFi: 10.0.0.5                                             │
-│   SELECT to configure                                        │
-│                                                              │
-│   Rescan Library                                             │
-│   Find new books                                             │
-│                                                              │
-│   Ping Test                                                  │
-│   Check the DHCP server and internet connection              │
-│                                                              │
-│   Reboot                                                     │
-│   Restart the device                                         │
-└──────────────────────────────────────────────────────────────┘
-```
+<img src="docs/images/screen-settings.png" width="300" alt="Settings screen: Font, WiFi, Rescan Library, Ping Test, and Reboot">
 
 **Font Preview Screen**
 
 Accessed by selecting the Font item in Settings. Changes are applied when the user presses BACK.
 
-```
-┌──────────────────────────────────────────────────────────────┐
-│ Font Preview                              Serif  20pt        │  ← black header
-│ PREV: smaller  NEXT: larger  SELECT: serif/sans  BACK: apply │  ← hint bar
-├──────────────────────────────────────────────────────────────┤
-│  PiBook                                                      │  ← heading (bold, larger)
-│                                                              │
-│  A full-featured, open source eReader built on a Raspberry   │
-│  Pi Zero 2 W and an Adafruit 6396 7.5" monochrome eInk       │
-│  display. Designed as a community alternative to             │
-│  proprietary devices like the Kindle — hackable,             │
-│  extensible, and free.                                       │
-│                                                              │
-│  A comfortable font makes long reading sessions effortless.  │
-│  …                                                           │
-└──────────────────────────────────────────────────────────────┘
-```
+<img src="docs/images/screen-font-preview.png" width="300" alt="Font preview screen: sample text at the chosen size and family">
 
 **WiFi Setup Screen**
 
@@ -649,45 +471,11 @@ Accessed by selecting the WiFi item in Settings. Two modes:
 
 *Online mode* (device already connected to a network):
 
-```
-┌──────────────────────────────────────────────────────────────┐
-│ WiFi Setup                                           Online  │  ← black header
-├──────────────────────────────────────────────────────────────┤
-│  Connected: MyNetwork                                        │
-│  http://10.0.0.5:8080/wifi                                   │
-│                                                              │
-│  Visit the URL above on your phone or laptop                 │
-│  to change networks.                                         │
-│                                                              │
-│  ┌────────────────────┐                                      │
-│  │   [QR code image]  │  ← 256×256 QR code                   │
-│  └────────────────────┘                                      │
-│                                                              │
-│  BACK → return to Settings                                   │
-└──────────────────────────────────────────────────────────────┘
-```
+<img src="docs/images/screen-wifi-online.png" width="300" alt="WiFi setup screen, online: network name, web address, and QR code">
 
 *Hotspot mode* (device not connected; Pi broadcasts "PiBook-Setup"):
 
-```
-┌──────────────────────────────────────────────────────────────┐
-│ WiFi Setup                                          Hotspot  │  ← black header
-├──────────────────────────────────────────────────────────────┤
-│  Hotspot active: PiBook-Setup                                │
-│  Password: pibook123                                         │
-│                                                              │
-│  1. Connect your phone to 'PiBook-Setup'                     │
-│     Password: pibook123                                      │
-│  2. Visit: http://10.42.0.1:8080/wifi                        │
-│                                                              │
-│  ┌────────────────────┐                                      │
-│  │   [QR code image]  │  ← QR code for http://10.42.0.1:...  │
-│  └────────────────────┘                                      │
-│                                                              │
-│  SELECT → stop hotspot                                       │
-│  BACK → stop hotspot and return to Settings                  │
-└──────────────────────────────────────────────────────────────┘
-```
+<img src="docs/images/screen-wifi-hotspot.png" width="300" alt="WiFi setup screen, hotspot: network name, password, instructions, and QR code">
 
 The web page at `/wifi` lets the user connect to a new network by typing an SSID and password, or reconnect to a previously used network from the saved profiles dropdown. NetworkManager persists the credentials so the device reconnects automatically after reboot. Once connected the hotspot is torn down automatically.
 
@@ -1045,8 +833,8 @@ The keyboard reader uses `tty.setraw()` for single-keypress input without Enter.
 ```bash
 pip install -r requirements-dev.txt    # in the .venv
 python -m pytest                       # all off-hardware tests (~40 s)
-pylint src/*.py src/*/*.py tests/*.py
-mypy src tests                         # strict: every function must have types
+pylint src/*.py src/*/*.py tests/*.py scripts/*.py
+mypy src tests scripts                         # strict: every function must have types
 ```
 
 Run these from the project root. Tests never touch real hardware, `~/.pibook`, or `~/Books`, and any attempt to run an OS command (such as a reboot) fails the test. `tests/test_eink_bonnet.py` drives a real panel, so `pytest` skips it; run it by hand on the reader.
@@ -1091,6 +879,7 @@ PiBook/
 ├── packaging/                      Builds the .deb (build_deb.sh, install/remove steps, pinned libraries)
 │
 ├── docs/
+│   ├── images/                     README diagrams (SVG) and generated screen images
 │   ├── hardware_wiring.md          GPIO pinout, button wiring, assembly notes
 │   ├── setup_guide.md              Step-by-step Pi OS and software setup
 │   └── readonly_os_setup.md        Optional read-only root filesystem + data partition setup
@@ -1107,6 +896,7 @@ PiBook/
 │   └── pibook-power.service        Runs scripts/power_save.sh before pibook.service starts
 │
 ├── scripts/
+│   ├── render_screens.py           Regenerates the screen images in docs/images/
 │   ├── remove_legacy.sh            Removes a setup.sh install so the package can replace it
 │   └── power_save.sh               Boot-time power saving: HDMI/Bluetooth off, CPU governor, LED off
 │
@@ -1123,6 +913,7 @@ PiBook/
 │   ├── test_display.py             Display driver and display thread, with a stand-in panel
 │   ├── test_formats.py             Every book format, and the paginator
 │   ├── test_renderer_mock.py       Off-hardware renderer tests
+│   ├── test_render_screens.py      README screen images
 │   ├── test_storage.py             Library database and page caches
 │   ├── test_transfer.py            Web server, WiFi manager, ping test
 │   └── test_eink_bonnet.py         Hardware-only display tests (Pi only)

@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 700" width="940" height="700" role="img" aria-labelledby="t d" font-family="Helvetica, Arial, sans-serif">
+<title id="t">PiBook state machine</title>
+<desc id="d">Transitions between HOME, LIBRARY, READER, SETTINGS, FONT_PREVIEW, WIFI_SETUP, NETWORK_TEST and SLEEP, plus reboot and shutdown.</desc>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#4a5560"/></marker></defs>
+<rect x="0.5" y="0.5" width="939" height="699" rx="10" fill="#ffffff" stroke="#d5dae0"/>
+<rect x="40" y="190" width="150" height="64" rx="8" fill="#e4f2e7" stroke="#357a46" stroke-width="1.5"/>
+<text x="115.0" y="227.0" font-size="14" fill="#357a46" text-anchor="middle" font-weight="bold">HOME</text>
+<rect x="380" y="90" width="160" height="60" rx="8" fill="#e3edf9" stroke="#2f5f98" stroke-width="1.5"/>
+<text x="460.0" y="125.0" font-size="14" fill="#2f5f98" text-anchor="middle" font-weight="bold">LIBRARY</text>
+<rect x="730" y="90" width="160" height="60" rx="8" fill="#e3edf9" stroke="#2f5f98" stroke-width="1.5"/>
+<text x="810.0" y="125.0" font-size="14" fill="#2f5f98" text-anchor="middle" font-weight="bold">READER</text>
+<rect x="380" y="210" width="160" height="300" rx="8" fill="#e3edf9" stroke="#2f5f98" stroke-width="1.5"/>
+<text x="460" y="234" font-size="14" fill="#2f5f98" text-anchor="middle" font-weight="bold">SETTINGS</text>
+<path d="M90 190 L90 40 L810 40 L810 90" fill="none" stroke="#4a5560" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#a)"/>
+<text x="450" y="32" font-size="12.5" fill="#1f2933" text-anchor="middle">NEXT: resume the last book</text>
+<path d="M130 190 L130 108 L380 108" fill="none" stroke="#4a5560" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#a)"/>
+<text x="255" y="100" font-size="12.5" fill="#1f2933" text-anchor="middle">SELECT</text>
+<path d="M380 134 L165 134 L165 190" fill="none" stroke="#4a5560" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#a)"/>
+<text x="280" y="152" font-size="12.5" fill="#1f2933" text-anchor="middle">BACK</text>
+<path d="M540 108 L730 108" fill="none" stroke="#4a5560" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#a)"/>
+<text x="635" y="100" font-size="12.5" fill="#1f2933" text-anchor="middle">SELECT</text>
+<path d="M730 134 L540 134" fill="none" stroke="#4a5560" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#a)"/>
+<text x="635" y="152" font-size="12.5" fill="#1f2933" text-anchor="middle">BACK</text>
+<path d="M190 228 L380 228" fill="none" stroke="#4a5560" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#a)"/>
+<text x="285" y="220" font-size="12.5" fill="#1f2933" text-anchor="middle">BACK</text>
+<path d="M380 300 L115 300 L115 254" fill="none" stroke="#4a5560" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#a)"/>
+<text x="250" y="318" font-size="12.5" fill="#1f2933" text-anchor="middle">BACK</text>
+<text x="460" y="280" font-size="13" fill="#1f2933" text-anchor="middle">Font</text>
+<rect x="730" y="249" width="160" height="52" rx="8" fill="#e3edf9" stroke="#2f5f98" stroke-width="1.5"/>
+<text x="810.0" y="280.0" font-size="14" fill="#2f5f98" text-anchor="middle" font-weight="bold">FONT_PREVIEW</text>
+<path d="M540 266 L730 266" fill="none" stroke="#4a5560" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#a)"/>
+<text x="635" y="259" font-size="12.5" fill="#1f2933" text-anchor="middle">SELECT</text>
+<path d="M730 286 L540 286" fill="none" stroke="#4a5560" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#a)"/>
+<text x="635" y="302" font-size="12.5" fill="#1f2933" text-anchor="middle">BACK (applies the font)</text>
+<text x="460" y="350" font-size="13" fill="#1f2933" text-anchor="middle">WiFi</text>
+<rect x="730" y="319" width="160" height="52" rx="8" fill="#e3edf9" stroke="#2f5f98" stroke-width="1.5"/>
+<text x="810.0" y="350.0" font-size="14" fill="#2f5f98" text-anchor="middle" font-weight="bold">WIFI_SETUP</text>
+<path d="M540 336 L730 336" fill="none" stroke="#4a5560" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#a)"/>
+<text x="635" y="329" font-size="12.5" fill="#1f2933" text-anchor="middle">SELECT</text>
+<path d="M730 356 L540 356" fill="none" stroke="#4a5560" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#a)"/>
+<text x="635" y="372" font-size="12.5" fill="#1f2933" text-anchor="middle">BACK</text>
+<text x="460" y="420" font-size="13" fill="#1f2933" text-anchor="middle">Ping Test</text>
+<rect x="730" y="389" width="160" height="52" rx="8" fill="#e3edf9" stroke="#2f5f98" stroke-width="1.5"/>
+<text x="810.0" y="420.0" font-size="14" fill="#2f5f98" text-anchor="middle" font-weight="bold">NETWORK_TEST</text>
+<path d="M540 406 L730 406" fill="none" stroke="#4a5560" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#a)"/>
+<text x="635" y="399" font-size="12.5" fill="#1f2933" text-anchor="middle">SELECT</text>
+<path d="M730 426 L540 426" fill="none" stroke="#4a5560" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#a)"/>
+<text x="635" y="442" font-size="12.5" fill="#1f2933" text-anchor="middle">BACK</text>
+<text x="460" y="485" font-size="13" fill="#1f2933" text-anchor="middle">Reboot</text>
+<rect x="730" y="456" width="160" height="48" rx="24" fill="#fae5e3" stroke="#a63d33" stroke-width="1.5"/>
+<text x="810.0" y="485.0" font-size="14" fill="#a63d33" text-anchor="middle" font-weight="bold">Device restarts</text>
+<path d="M540 480 L730 480" fill="none" stroke="#4a5560" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#a)"/>
+<text x="635" y="472" font-size="12.5" fill="#1f2933" text-anchor="middle">SELECT twice</text>
+<line x1="30" y1="535" x2="910" y2="535" stroke="#d5dae0"/>
+<rect x="40" y="558" width="200" height="44" rx="8" fill="#fff" stroke="#59636e" stroke-width="1.5" stroke-dasharray="5 4"/>
+<text x="140" y="585" font-size="13.5" fill="#59636e" text-anchor="middle" font-weight="bold">Any awake state</text>
+<rect x="480" y="558" width="150" height="44" rx="8" fill="#eef0f2" stroke="#59636e" stroke-width="1.5"/>
+<text x="555.0" y="585.0" font-size="14" fill="#59636e" text-anchor="middle" font-weight="bold">SLEEP</text>
+<path d="M240 580 L480 580" fill="none" stroke="#4a5560" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#a)"/>
+<text x="360" y="572" font-size="12.5" fill="#1f2933" text-anchor="middle">idle for sleep_timeout</text>
+<path d="M630 580 L730 580" fill="none" stroke="#4a5560" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#a)"/>
+<text x="740" y="577" font-size="12.5" fill="#1f2933" text-anchor="start">PREV, NEXT, SELECT or BACK:</text>
+<text x="740" y="594" font-size="12.5" fill="#1f2933" text-anchor="start">return to previous state</text>
+<rect x="40" y="630" width="200" height="44" rx="8" fill="#fff" stroke="#59636e" stroke-width="1.5" stroke-dasharray="5 4"/>
+<text x="140" y="657" font-size="13.5" fill="#59636e" text-anchor="middle" font-weight="bold">Any state</text>
+<rect x="480" y="630" width="150" height="44" rx="22" fill="#fae5e3" stroke="#a63d33" stroke-width="1.5"/>
+<text x="555.0" y="657.0" font-size="14" fill="#a63d33" text-anchor="middle" font-weight="bold">Shutdown</text>
+<path d="M240 652 L480 652" fill="none" stroke="#4a5560" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#a)"/>
+<text x="360" y="644" font-size="12.5" fill="#1f2933" text-anchor="middle">hold POWER for 3 s</text>
+</svg>

@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 860" width="900" height="860" role="img" aria-labelledby="t d" font-family="Helvetica, Arial, sans-serif">
+<title id="t">PiBook display pipeline</title>
+<desc id="d">A button press updates the state machine and renders the current state. Reader pages come from the memory cache, the disk cache, or the renderer. Frames are queued for the display thread.</desc>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#4a5560"/></marker></defs>
+<rect x="0.5" y="0.5" width="899" height="859" rx="10" fill="#ffffff" stroke="#d5dae0"/>
+<rect x="310" y="22" width="280" height="40" rx="8" fill="#fbf0d9" stroke="#96690f" stroke-width="1.5"/>
+<text x="450.0" y="47.0" font-size="14" fill="#96690f" text-anchor="middle" font-weight="bold">Button pressed</text>
+<rect x="310" y="88" width="280" height="54" rx="8" fill="#e3edf9" stroke="#2f5f98" stroke-width="1.5"/>
+<text x="450.0" y="111.5" font-size="14" fill="#2f5f98" text-anchor="middle" font-weight="bold" font-family="Menlo, Consolas, monospace">App._handle_*()</text>
+<text x="450.0" y="129.5" font-size="12.5" fill="#1f2933" text-anchor="middle">state machine decides what to show</text>
+<rect x="310" y="168" width="280" height="54" rx="8" fill="#e3edf9" stroke="#2f5f98" stroke-width="1.5"/>
+<text x="450.0" y="191.5" font-size="14" fill="#2f5f98" text-anchor="middle" font-weight="bold" font-family="Menlo, Consolas, monospace">App._render_current_state()</text>
+<text x="450.0" y="209.5" font-size="12.5" fill="#1f2933" text-anchor="middle">picks the renderer for this screen</text>
+<path d="M450 248 L590 286 L450 324 L310 286z" fill="#eef0f2" stroke="#59636e" stroke-width="1.5"/>
+<text x="450" y="291" font-size="13.5" fill="#59636e" text-anchor="middle" font-weight="bold">Book page?</text>
+<text x="450" y="301" font-size="11.5" fill="#1f2933" text-anchor="middle"></text>
+<path d="M450 350 L590 388 L450 426 L310 388z" fill="#eef0f2" stroke="#59636e" stroke-width="1.5"/>
+<text x="450" y="386" font-size="13.5" fill="#59636e" text-anchor="middle" font-weight="bold">In memory?</text>
+<text x="450" y="403" font-size="11.5" fill="#1f2933" text-anchor="middle">get_packed()</text>
+<path d="M450 452 L590 490 L450 528 L310 490z" fill="#eef0f2" stroke="#59636e" stroke-width="1.5"/>
+<text x="450" y="488" font-size="13.5" fill="#59636e" text-anchor="middle" font-weight="bold">On disk?</text>
+<text x="450" y="505" font-size="11.5" fill="#1f2933" text-anchor="middle">page_cache.get()</text>
+<rect x="310" y="554" width="280" height="54" rx="8" fill="#fae5e3" stroke="#a63d33" stroke-width="1.5"/>
+<text x="450.0" y="577.5" font-size="14" fill="#a63d33" text-anchor="middle" font-weight="bold" font-family="Menlo, Consolas, monospace">BookReader.get_page(n)</text>
+<text x="450.0" y="595.5" font-size="12.5" fill="#1f2933" text-anchor="middle">paragraphs or a page image</text>
+<rect x="310" y="634" width="280" height="54" rx="8" fill="#eee8f7" stroke="#6a4c9c" stroke-width="1.5"/>
+<text x="450.0" y="657.5" font-size="14" fill="#6a4c9c" text-anchor="middle" font-weight="bold" font-family="Menlo, Consolas, monospace">render_text / image_page()</text>
+<text x="450.0" y="675.5" font-size="12.5" fill="#1f2933" text-anchor="middle">draws a 480×800 image</text>
+<path d="M450 62 L450 88" fill="none" stroke="#4a5560" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#a)"/>
+<path d="M450 142 L450 168" fill="none" stroke="#4a5560" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#a)"/>
+<path d="M450 222 L450 248" fill="none" stroke="#4a5560" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#a)"/>
+<path d="M450 324 L450 350" fill="none" stroke="#4a5560" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#a)"/>
+<path d="M450 426 L450 452" fill="none" stroke="#4a5560" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#a)"/>
+<path d="M450 528 L450 554" fill="none" stroke="#4a5560" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#a)"/>
+<path d="M450 608 L450 634" fill="none" stroke="#4a5560" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#a)"/>
+<text x="460" y="341" font-size="12" fill="#1f2933" text-anchor="start">yes</text>
+<text x="460" y="443" font-size="12" fill="#1f2933" text-anchor="start">miss</text>
+<text x="460" y="545" font-size="12" fill="#1f2933" text-anchor="start">miss</text>
+<rect x="30" y="255" width="220" height="62" rx="8" fill="#eee8f7" stroke="#6a4c9c" stroke-width="1.5"/>
+<text x="140.0" y="282.5" font-size="14" fill="#6a4c9c" text-anchor="middle" font-weight="bold" font-family="Menlo, Consolas, monospace">renderer.render_*()</text>
+<text x="140.0" y="300.5" font-size="12.5" fill="#1f2933" text-anchor="middle">menus, home, WiFi, …</text>
+<path d="M310 286 L250 286" fill="none" stroke="#4a5560" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#a)"/>
+<text x="281" y="278" font-size="12" fill="#1f2933" text-anchor="middle">no</text>
+<rect x="650" y="452" width="220" height="76" rx="8" fill="#e4f2e7" stroke="#357a46" stroke-width="1.5"/>
+<text x="760.0" y="478.0" font-size="14" fill="#357a46" text-anchor="middle" font-weight="bold" font-family="Menlo, Consolas, monospace">pack_image()</text>
+<text x="760.0" y="496.0" font-size="12.5" fill="#1f2933" text-anchor="middle">rotate, threshold, pack to 1 bit</text>
+<text x="760.0" y="513.0" font-size="12.5" fill="#1f2933" text-anchor="middle">keep in memory: put_packed()</text>
+<path d="M590 490 L650 490" fill="none" stroke="#4a5560" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#a)"/>
+<text x="620" y="482" font-size="12" fill="#1f2933" text-anchor="middle">hit</text>
+<path d="M590 661 L760 661 L760 528" fill="none" stroke="#4a5560" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#a)"/>
+<text x="676" y="652" font-size="12" fill="#1f2933" text-anchor="middle">page_cache.put()</text>
+<rect x="310" y="750" width="280" height="82" rx="8" fill="#eef0f2" stroke="#59636e" stroke-width="1.5"/>
+<text x="450.0" y="779.0" font-size="15" fill="#59636e" text-anchor="middle" font-weight="bold">Display thread</text>
+<text x="450.0" y="797.0" font-size="12.5" fill="#1f2933" text-anchor="middle">write frame buffers over SPI</text>
+<text x="450.0" y="814.0" font-size="12.5" fill="#1f2933" text-anchor="middle">refresh: full, fast or partial</text>
+<path d="M590 388 L885 388 L885 718 L570 718 L570 750" fill="none" stroke="#4a5560" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#a)"/>
+<text x="620" y="380" font-size="12" fill="#1f2933" text-anchor="middle">hit</text>
+<path d="M815 528 L815 700 L530 700 L530 750" fill="none" stroke="#4a5560" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#a)"/>
+<path d="M140 317 L140 718 L330 718 L330 750" fill="none" stroke="#4a5560" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#a)"/>
+<text x="235" y="708" font-size="12.5" fill="#1f2933" text-anchor="middle" font-family="Menlo, Consolas, monospace">async_show()</text>
+<text x="740" y="736" font-size="12" fill="#1f2933" text-anchor="middle">async_show(): one waiting frame, newest wins</text>
+<rect x="30" y="752" width="250" height="78" rx="8" fill="#fff" stroke="#59636e" stroke-dasharray="5 4"/>
+<text x="155" y="774" font-size="12.5" fill="#1f2933" text-anchor="middle" font-weight="bold">Meanwhile: _start_prerender()</text>
+<text x="155" y="793" font-size="12" fill="#1f2933" text-anchor="middle">fills both caches with the next and</text>
+<text x="155" y="810" font-size="12" fill="#1f2933" text-anchor="middle">previous page on its own thread</text>
+</svg>

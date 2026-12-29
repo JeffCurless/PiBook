@@ -2,7 +2,7 @@
 # See "Code Checks" in README.md.
 
 [tool.pylint.main]
-source-roots = ["src"]
+source-roots = ["src", "scripts"]
 
 [tool.pylint.format]
 max-line-length = 120
@@ -21,7 +21,7 @@ max-statements = 65
 
 [tool.mypy]
 strict = true
-mypy_path = "src"
+mypy_path = "src:scripts"
 explicit_package_bases = true
 
 [[tool.mypy.overrides]]
@@ -34,4 +34,4 @@ follow_imports = "skip"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src"]
+pythonpath = ["src", "scripts"]

@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 500" width="900" height="500" role="img" aria-labelledby="t d" font-family="Helvetica, Arial, sans-serif">
+<title id="t">PiBook system overview</title>
+<desc id="d">main.py starts input, ui and transfer. The ui state machine uses display, formats and storage. The web server also updates storage, and storage uses formats to scan books.</desc>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#4a5560"/></marker></defs>
+<rect x="0.5" y="0.5" width="899" height="499" rx="10" fill="#ffffff" stroke="#d5dae0"/>
+<rect x="250" y="24" width="400" height="60" rx="8" fill="#eef0f2" stroke="#59636e" stroke-width="1.5"/>
+<text x="450.0" y="50.5" font-size="15" fill="#59636e" text-anchor="middle" font-weight="bold">main.py</text>
+<text x="450.0" y="68.5" font-size="12.5" fill="#1f2933" text-anchor="middle">entry point: wires the subsystems, starts threads</text>
+<path d="M330 84 L330 110 L140 110 L140 160" fill="none" stroke="#4a5560" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#a)"/>
+<path d="M450 84 L450 160" fill="none" stroke="#4a5560" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#a)"/>
+<path d="M570 84 L570 110 L760 110 L760 160" fill="none" stroke="#4a5560" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#a)"/>
+<rect x="40" y="160" width="200" height="96" rx="8" fill="#fbf0d9" stroke="#96690f" stroke-width="1.5"/>
+<text x="140.0" y="196.0" font-size="15" fill="#96690f" text-anchor="middle" font-weight="bold">input/</text>
+<text x="140.0" y="214.0" font-size="12.5" fill="#1f2933" text-anchor="middle">buttons.py</text>
+<text x="140.0" y="231.0" font-size="12.5" fill="#1f2933" text-anchor="middle">GPIO buttons or keyboard mock</text>
+<rect x="340" y="160" width="220" height="96" rx="8" fill="#e3edf9" stroke="#2f5f98" stroke-width="1.5"/>
+<text x="450.0" y="196.0" font-size="15" fill="#2f5f98" text-anchor="middle" font-weight="bold">ui/</text>
+<text x="450.0" y="214.0" font-size="12.5" fill="#1f2933" text-anchor="middle">app.py</text>
+<text x="450.0" y="231.0" font-size="12.5" fill="#1f2933" text-anchor="middle">state machine</text>
+<rect x="660" y="160" width="200" height="96" rx="8" fill="#e4f2e7" stroke="#357a46" stroke-width="1.5"/>
+<text x="760.0" y="187.5" font-size="15" fill="#357a46" text-anchor="middle" font-weight="bold">transfer/</text>
+<text x="760.0" y="205.5" font-size="12.5" fill="#1f2933" text-anchor="middle">web_server.py</text>
+<text x="760.0" y="222.5" font-size="12.5" fill="#1f2933" text-anchor="middle">wifi_manager.py</text>
+<text x="760.0" y="239.5" font-size="12.5" fill="#1f2933" text-anchor="middle">network_test.py</text>
+<path d="M240 208 L340 208" fill="none" stroke="#4a5560" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#a)"/>
+<text x="290" y="199" font-size="12" fill="#1f2933" text-anchor="middle">presses</text>
+<path d="M560 208 L660 208" fill="none" stroke="#4a5560" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#a)" marker-start="url(#a)"/>
+<text x="610" y="190" font-size="12" fill="#1f2933" text-anchor="middle">WiFi, ping,</text>
+<text x="610" y="228" font-size="12" fill="#1f2933" text-anchor="middle">changes</text>
+<path d="M380 256 L380 300 L140 300 L140 360" fill="none" stroke="#4a5560" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#a)"/>
+<path d="M450 256 L450 360" fill="none" stroke="#4a5560" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#a)"/>
+<path d="M520 256 L520 300 L720 300 L720 360" fill="none" stroke="#4a5560" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#a)"/>
+<path d="M800 256 L800 360" fill="none" stroke="#4a5560" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#a)"/>
+<text x="250" y="292" font-size="12" fill="#1f2933" text-anchor="middle">frames</text>
+<text x="450" y="322" font-size="12" fill="#1f2933" text-anchor="middle" stroke="#fff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">open and read books</text>
+<text x="618" y="292" font-size="12" fill="#1f2933" text-anchor="middle">library, page cache</text>
+<text x="806" y="312" font-size="12" fill="#1f2933" text-anchor="start">uploads,</text>
+<text x="806" y="328" font-size="12" fill="#1f2933" text-anchor="start">deletes</text>
+<rect x="40" y="360" width="200" height="112" rx="8" fill="#eee8f7" stroke="#6a4c9c" stroke-width="1.5"/>
+<text x="140.0" y="387.0" font-size="15" fill="#6a4c9c" text-anchor="middle" font-weight="bold">display/</text>
+<text x="140.0" y="405.0" font-size="12.5" fill="#1f2933" text-anchor="middle">renderer.py</text>
+<text x="140.0" y="422.0" font-size="12.5" fill="#1f2933" text-anchor="middle">draws pages and screens</text>
+<text x="140.0" y="439.0" font-size="12.5" fill="#1f2933" text-anchor="middle">uc8179_driver.py</text>
+<text x="140.0" y="456.0" font-size="12.5" fill="#1f2933" text-anchor="middle">drives the eInk panel</text>
+<rect x="330" y="360" width="240" height="112" rx="8" fill="#fae5e3" stroke="#a63d33" stroke-width="1.5"/>
+<text x="450.0" y="387.0" font-size="15" fill="#a63d33" text-anchor="middle" font-weight="bold">formats/</text>
+<text x="450.0" y="405.0" font-size="12.5" fill="#1f2933" text-anchor="middle">EPUB, PyMuPDF, TXT,</text>
+<text x="450.0" y="422.0" font-size="12.5" fill="#1f2933" text-anchor="middle">RTF and Markdown readers</text>
+<text x="450.0" y="439.0" font-size="12.5" fill="#1f2933" text-anchor="middle">paginator.py</text>
+<text x="450.0" y="456.0" font-size="12.5" fill="#1f2933" text-anchor="middle">splits text into pages</text>
+<rect x="660" y="360" width="200" height="112" rx="8" fill="#eef0f2" stroke="#59636e" stroke-width="1.5"/>
+<text x="760.0" y="395.5" font-size="15" fill="#59636e" text-anchor="middle" font-weight="bold">storage/</text>
+<text x="760.0" y="413.5" font-size="12.5" fill="#1f2933" text-anchor="middle">library_db.py</text>
+<text x="760.0" y="430.5" font-size="12.5" fill="#1f2933" text-anchor="middle">page_cache.py</text>
+<text x="760.0" y="447.5" font-size="12.5" fill="#1f2933" text-anchor="middle">struct_cache.py</text>
+<path d="M660 430 L570 430" fill="none" stroke="#4a5560" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#a)"/>
+<text x="615" y="421" font-size="12" fill="#1f2933" text-anchor="middle">scan books</text>
+</svg>
